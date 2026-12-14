@@ -1,0 +1,11 @@
+{
+  "wake_phrase": "hey jarvis",
+  "speech_model": "models/vosk-model-small-en-us-0.15",
+  "ollama_model": "qwen2.5:3b",
+  "apps": {
+    "chrome": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+  },
+  "dictation_fields": [
+    {"app": "chrome", "label": "Address and search bar"}
+  ]
+}

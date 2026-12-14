@@ -1,0 +1,103 @@
+import json
+import re
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Intent:
+    action: str
+    app: str = ""
+    text: str = ""
+
+
+def normalized(text):
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def verify_transcript(intent, transcript):
+    heard = " " + normalized(transcript) + " "
+    if any(phrase in heard for phrase in (" dont ", " don t ", " do not ", " never ", " cancel ", " stop ")):
+        raise ValueError("The request may be cancelled or negated; please repeat it.")
+    if intent.action == "launch" and not any(word in heard for word in (" open ", " launch ", " start ", " run ")):
+        raise ValueError("No launch action was clearly heard.")
+    if intent.action == "launch" and " " + normalized(intent.app) + " " not in heard:
+        raise ValueError("The app name was not clearly heard; please repeat the request.")
+    if intent.action == "new_tab" and (" tab " not in heard or " new " not in heard):
+        raise ValueError("The tab request was not clearly heard; please repeat the request.")
+    if intent.action == "open_chrome_tab" and (
+        " chrome " not in heard or " tab " not in heard or " new " not in heard
+        or not any(word in heard for word in (" open ", " launch ", " start "))
+    ):
+        raise ValueError("The request to open Chrome and a tab was not clearly heard.")
+    if intent.action == "dictate" and not any(word in heard for word in (" type ", " write ", " dictate ")):
+        raise ValueError("No dictation action was clearly heard.")
+    if intent.action == "dictate" and " " + normalized(intent.text) + " " not in heard:
+        raise ValueError("The dictated text was not clearly heard; please repeat the request.")
+
+
+def parse_intent(value, app_names):
+    if not isinstance(value, dict) or set(value) - {"action", "app", "text"}:
+        raise ValueError("The local model returned an invalid response.")
+    action = value.get("action")
+    app = value.get("app", "")
+    text = value.get("text", "")
+    if not all(isinstance(item, str) for item in (action, app, text)):
+        raise ValueError("The local model returned invalid action fields.")
+    if action == "launch" and app in app_names and not text:
+        return Intent(action, app=app)
+    if action in ("new_tab", "open_chrome_tab", "unsupported", "clarify") and not app and not text:
+        return Intent(action)
+    if action == "dictate" and not app and text.strip() and len(text) <= 500:
+        return Intent(action, text=text.strip())
+    raise ValueError("The local model returned an unsupported or incomplete action.")
+
+
+def interpret(transcript, app_names, model, port):
+    prompt = (
+        "You are a command classifier. Return only one JSON object. "
+        "Use only these actions: launch, new_tab, open_chrome_tab, dictate, clarify, unsupported. "
+        "Only use open_chrome_tab when the user explicitly requests both Chrome and a new tab. "
+        "Only use new_tab when a new tab is requested. For launch include app. "
+        "For dictate include text containing only the exact words to type. "
+        "For other actions include no other fields. Never invent apps or dictated text. "
+        "Configured apps: " + json.dumps(sorted(app_names)) + "."
+    )
+    examples = [
+        ("open chrome", {"action": "launch", "app": "chrome"}),
+        ("open a new tab", {"action": "new_tab"}),
+        ("open chrome and a new tab", {"action": "open_chrome_tab"}),
+        ("type hello world", {"action": "dictate", "text": "hello world"}),
+        ("delete my files", {"action": "unsupported"}),
+    ]
+    messages = [{"role": "system", "content": prompt}]
+    for request_text, result in examples:
+        messages.extend([
+            {"role": "user", "content": request_text},
+            {"role": "assistant", "content": json.dumps(result)},
+        ])
+    messages.append({"role": "user", "content": transcript})
+    body = json.dumps({
+        "model": model,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0, "num_predict": 180},
+        "messages": messages,
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/chat", data=body,
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=120) as response:
+            data = json.load(response)
+        content = data["message"]["content"]
+        return parse_intent(json.loads(content), app_names)
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"The local AI service returned HTTP {exc.code}.") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError("Cannot reach local Ollama. Start Ollama and install the configured model.") from exc
+    except (KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("The local model returned an unreadable response.") from exc
