@@ -2,6 +2,8 @@
 
 A Windows voice assistant using local speech recognition and a local language model. It can launch explicitly configured executables, open Chrome tabs and websites, activate accessible controls on the active Chrome page, and dictate into accessible text fields. Its dark desktop interface includes a system tray icon, settings, and a blue command overlay.
 
+For a detailed explanation of the command flow, see [technical.md](technical.md).
+
 ## Run
 
 For the portable build, double-click `Jarvis.exe` inside the `Jarvis` folder. Copy the **whole folder**, including `_internal`, `runtime`, and `models`, to another 64-bit Windows 10 or 11 computer; Python and an internet connection are not needed to run it. Do not copy a personal `config.json` if you want the new computer to start with default settings.
