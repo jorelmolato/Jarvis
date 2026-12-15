@@ -96,6 +96,30 @@ class DesktopTests(unittest.TestCase):
         self.window.poll()
         self.assertEqual(self.window.heard.text(), "Last heard: go to disney plus dot com")
 
+    def test_text_confirmation_shows_buttons_and_preserves_question(self):
+        events = self.window.text_commands.events
+        events.put(("phase", "confirmation"))
+        events.put(("text_response", "I heard example.com. Open this website? Say confirm or cancel."))
+        events.put(("text_status", "Confirm website: example.com"))
+        events.put(("text_prompt", ""))
+        self.window.poll_text()
+        self.assertTrue(self.window.text_prompt)
+        self.assertFalse(self.window.command_panel.confirm.isHidden())
+        self.assertIn("example.com", self.window.command_panel.message.text())
+        self.assertFalse(self.window.command_panel.input.isEnabled())
+        self.window.cancel_text()
+
+    def test_refocus_waits_for_shortcut_keys_to_be_released(self):
+        self.window.text_refocus = True
+        with patch("jarvis.ui.user32.GetAsyncKeyState", return_value=-32768), \
+             patch("jarvis.ui.QTimer.singleShot") as schedule:
+            self.window.finish_refocus()
+        self.assertFalse(self.window.text_commands.refocus_event.is_set())
+        schedule.assert_called_once()
+        with patch("jarvis.ui.user32.GetAsyncKeyState", return_value=0):
+            self.window.finish_refocus()
+        self.assertTrue(self.window.text_commands.refocus_event.is_set())
+
 
 if __name__ == "__main__":
     unittest.main()

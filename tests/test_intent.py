@@ -1,9 +1,22 @@
 import unittest
 
-from jarvis.intent import Intent, interpret, parse_intent, verify_transcript, website_request
+from jarvis.intent import Intent, interpret, page_request, parse_intent, verify_transcript, website_request
 
 
 class IntentTests(unittest.TestCase):
+    def test_page_requests_preserve_app_and_website_commands(self):
+        self.assertEqual(page_request("click on Avengers that's already on my screen", {"chrome"}),
+                         "avengers")
+        self.assertEqual(interpret("open Avengers", {"chrome"}, "unused", 1),
+                         Intent("page_click", text="avengers"))
+        self.assertIsNone(page_request("open chrome", {"chrome"}))
+        self.assertIsNone(page_request("open chrome and a new tab", {"chrome"}))
+        self.assertEqual(interpret("open example.com", {"chrome"}, "unused", 1),
+                         Intent("navigate", text="example.com"))
+        verify_transcript(Intent("page_click", text="avengers"), "click on Avengers")
+        with self.assertRaises(ValueError):
+            verify_transcript(Intent("page_click", text="different"), "click on Avengers")
+
     def test_spoken_website_is_derived_from_the_transcript(self):
         self.assertEqual(website_request("go to disney plus dot com"), ("disneyplus.com", True))
         self.assertEqual(website_request("visit wikipedia.org"), ("wikipedia.org", False))

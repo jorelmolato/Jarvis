@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from jarvis.app import Assistant, HistoryError
+from jarvis.browser import BrowserPage, PageMatch
 from jarvis.intent import Intent
 from jarvis.windows import Target
 
@@ -65,6 +66,42 @@ class AssistantTests(unittest.TestCase):
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
         self.assertTrue(self.assistant.stop_event.is_set())
         interpret.assert_not_called()
+
+    @patch("jarvis.app.invoke_match", return_value=True)
+    @patch("jarvis.app.find_matches")
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_page_link_is_immediate_but_button_requires_confirmation(self, focused, find, invoke):
+        page = BrowserPage(10, 20, (30,))
+        link = PageMatch((1,), "Movie", "HyperlinkControl")
+        button = PageMatch((2,), "Movie", "ButtonControl")
+        find.return_value = [link]
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click movie"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append,
+                                   page_snapshot=(page, ""))
+        invoke.assert_called_once_with(page, "C:\\chrome.exe", None, link, self.assistant.stop_event)
+        invoke.reset_mock()
+        self.assistant.stop_event.clear()
+        find.return_value = [button]
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click movie", "cancel"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append,
+                                   page_snapshot=(page, ""))
+        invoke.assert_not_called()
+        self.assertIn("Cancelled.", self.spoken)
+
+    @patch("jarvis.app.invoke_match", return_value=True)
+    @patch("jarvis.app.find_matches")
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_ambiguous_page_selection_then_confirmation(self, focused, find, invoke):
+        page = BrowserPage(10, 20, (30,))
+        items = [PageMatch((1,), "Movie", "HyperlinkControl"),
+                 PageMatch((2,), "Movie", "ButtonControl")]
+        find.return_value = items
+        speech = FakeSpeech(self.assistant.stop_event,
+                            ["hey jarvis", "click movie", "second", "confirm"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append,
+                                   page_snapshot=(page, ""), panel_window=11)
+        invoke.assert_called_once_with(page, "C:\\chrome.exe", 11, items[1], self.assistant.stop_event)
+        self.assertTrue(any("ordered top to bottom" in message for message in self.spoken))
 
     @patch("jarvis.app.focused_target", return_value=None)
     @patch("jarvis.app.interpret", return_value=Intent("unsupported"))

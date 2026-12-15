@@ -43,6 +43,26 @@ def website_request(transcript):
     return host, ambiguous
 
 
+def page_request(transcript, app_names):
+    match = re.fullmatch(
+        r"\s*(?:please\s+)?(click(?:\s+on)?|open)\s+(.+?)\s*",
+        transcript.lower(),
+    )
+    if not match:
+        return None
+    target = re.sub(r"\s+(?:(?:that(?:'s| is) already )?on (?:this|the) page|"
+                    r"(?:that(?:'s| is) already )?on (?:my|the) screen)\s*$",
+                    "", match.group(2)).strip()
+    if not target or len(target) > 160:
+        return None
+    if match.group(1) == "open":
+        if normalized(target) in {normalized(name) for name in app_names}:
+            return None
+        if " new " in f" {normalized(target)} " and " tab " in f" {normalized(target)} ":
+            return None
+    return target
+
+
 def verify_transcript(intent, transcript):
     heard = " " + normalized(transcript) + " "
     if any(phrase in heard for phrase in (" dont ", " don t ", " do not ", " never ", " cancel ", " stop ")):
@@ -66,6 +86,8 @@ def verify_transcript(intent, transcript):
         website = website_request(transcript)
         if website is None or website[0] != intent.text:
             raise ValueError("The website was not clearly heard; please repeat the request.")
+    if intent.action == "page_click" and page_request(transcript, ()) != intent.text:
+        raise ValueError("The page target was not clearly specified.")
 
 
 def parse_intent(value, app_names):
@@ -89,6 +111,9 @@ def interpret(transcript, app_names, model, port):
     website = website_request(transcript)
     if website is not None:
         return Intent("navigate", text=website[0])
+    target = page_request(transcript, app_names)
+    if target is not None:
+        return Intent("page_click", text=target)
     prompt = (
         "You are a command classifier. Return only one JSON object. "
         "Use only these actions: launch, new_tab, open_chrome_tab, dictate, clarify, unsupported. "

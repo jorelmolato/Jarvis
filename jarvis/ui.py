@@ -1,9 +1,13 @@
 import copy
+import ctypes
 import queue
 import sys
+from ctypes import wintypes
 
+import comtypes
 import sounddevice as sd
-from PySide6.QtCore import Qt, QTimer
+import uiautomation as auto
+from PySide6.QtCore import QAbstractNativeEventFilter, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
@@ -14,8 +18,11 @@ from PySide6.QtWidgets import (
 
 from .app import Assistant, ROOT, load_config, save_config
 from .audio import microphones
+from .browser import capture_page
 from .overlay import Overlays
+from .text_commands import TextCommands
 from .voice import DEFAULT_VOICE, VOICES
+from .windows import focused_target
 
 
 STYLE = """
@@ -45,6 +52,14 @@ QMenu::item { padding: 7px 26px; }
 QMenu::item:selected { background: #354c6a; }
 """
 
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+user32.RegisterHotKey.restype = wintypes.BOOL
+user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.UnregisterHotKey.restype = wintypes.BOOL
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+
 
 def icon(active):
     pixmap = QPixmap(64, 64)
@@ -60,6 +75,54 @@ def icon(active):
     return QIcon(pixmap)
 
 
+class HotkeyFilter(QAbstractNativeEventFilter):
+    def __init__(self, callback):
+        super().__init__()
+        self.callback = callback
+
+    def nativeEventFilter(self, event_type, message):
+        if event_type in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
+            msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
+            if msg.message == 0x0312 and msg.wParam == 0x4A52:
+                self.callback()
+                return True, 0
+        return False, 0
+
+
+class CommandPanel(QWidget):
+    def __init__(self, owner):
+        super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
+        self.owner = owner
+        self.setWindowTitle("Jarvis command")
+        self.resize(500, 180)
+        layout = QVBoxLayout(self)
+        self.message = QLabel("Enter a command.")
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("e.g. open chrome")
+        self.input.setMaxLength(1000)
+        self.input.returnPressed.connect(owner.submit_text)
+        layout.addWidget(self.input)
+        row = QHBoxLayout()
+        self.send = QPushButton("Send")
+        self.send.clicked.connect(owner.submit_text)
+        self.confirm = QPushButton("Confirm")
+        self.confirm.clicked.connect(lambda: owner.text_answer("confirm"))
+        self.cancel = QPushButton("Cancel")
+        self.cancel.clicked.connect(owner.cancel_text)
+        row.addWidget(self.send)
+        row.addWidget(self.confirm)
+        row.addWidget(self.cancel)
+        layout.addLayout(row)
+        self.confirm.hide()
+
+    def closeEvent(self, event):
+        self.owner.cancel_text()
+        event.accept()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, application, config, speech_path):
         super().__init__()
@@ -67,6 +130,12 @@ class MainWindow(QMainWindow):
         self.config = config
         self.speech_path = speech_path
         self.assistant = Assistant()
+        self.text_commands = TextCommands()
+        self.text_target = (None, "Select an approved field before opening the command panel.")
+        self.text_page = (None, "Select the configured Chrome window before opening the command panel.")
+        self.text_prompt = False
+        self.text_refocus = False
+        self.text_confirmation = False
         self.overlays = Overlays(application)
         self.quitting = False
         self.active = False
@@ -76,12 +145,19 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(680, 560)
         self.setWindowIcon(icon(False))
         self._build_ui()
+        self.command_panel = CommandPanel(self)
         self._build_tray()
         self._populate()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
         self.timer.start(100)
         self._set_running(False)
+        self.hotkey_filter = HotkeyFilter(self.open_command_panel)
+        self.application.installNativeEventFilter(self.hotkey_filter)
+        self.hotkey_registered = bool(user32.RegisterHotKey(
+            int(self.winId()), 0x4A52, 0x0001 | 0x0002 | 0x4000, 0x20))
+        if not self.hotkey_registered:
+            self.status.setText("Ctrl+Alt+Space is unavailable. Use the tray or Text command button.")
         if config.get("start_listening", False):
             QTimer.singleShot(0, self.start_listening)
 
@@ -111,6 +187,9 @@ class MainWindow(QMainWindow):
         self.stop_button.clicked.connect(self.stop_listening)
         controls.addWidget(self.start_button)
         controls.addWidget(self.stop_button)
+        text_button = QPushButton("Text command")
+        text_button.clicked.connect(self.open_command_panel)
+        controls.addWidget(text_button)
         controls.addStretch()
         outer.addLayout(controls)
         self.tabs = QTabWidget()
@@ -223,6 +302,9 @@ class MainWindow(QMainWindow):
         show = QAction("Open Jarvis", self)
         show.triggered.connect(self.show_window)
         menu.addAction(show)
+        text_action = QAction("Text command (Ctrl+Alt+Space)", self)
+        text_action.triggered.connect(self.open_command_panel)
+        menu.addAction(text_action)
         self.tray_start = QAction("Start listening", self)
         self.tray_start.triggered.connect(self.start_listening)
         menu.addAction(self.tray_start)
@@ -329,6 +411,9 @@ class MainWindow(QMainWindow):
         return True
 
     def start_listening(self):
+        if self.text_commands.worker and self.text_commands.worker.is_alive():
+            self.show_error("Finish or cancel the text command before starting listening.")
+            return
         if self.active or not self.save_settings():
             return
         self.error_message = ""
@@ -377,7 +462,9 @@ class MainWindow(QMainWindow):
                                         else "Stopped. Microphone is off.")
         except queue.Empty:
             pass
-        if self.quitting and (not self.assistant.worker or not self.assistant.worker.is_alive()):
+        self.poll_text()
+        if (self.quitting and (not self.assistant.worker or not self.assistant.worker.is_alive())
+                and (not self.text_commands.worker or not self.text_commands.worker.is_alive())):
             self.timer.stop()
             self.overlays.close()
             self.tray.hide()
@@ -394,6 +481,123 @@ class MainWindow(QMainWindow):
         self.showNormal()
         self.raise_()
         self.activateWindow()
+
+    def open_command_panel(self):
+        if self.quitting:
+            return
+        if self.text_refocus:
+            if not self.hotkey_registered:
+                self.status.setText("Ctrl+Alt+Space is unavailable; cancel this dictation and free the shortcut.")
+                return
+            self.finish_refocus()
+            return
+        if not self.command_panel.isVisible() and not (
+            self.text_commands.worker and self.text_commands.worker.is_alive()
+        ):
+            try:
+                with auto.UIAutomationInitializerInThread():
+                    target = focused_target(self.config["dictation_fields"], self.config["apps"])
+                self.text_target = (target, "")
+            except (RuntimeError, comtypes.COMError) as exc:
+                self.text_target = (None, str(exc) or "Windows could not inspect the selected field.")
+            try:
+                if "chrome" not in self.config["apps"]:
+                    raise RuntimeError("Configure Chrome before navigating a page.")
+                with auto.UIAutomationInitializerInThread():
+                    self.text_page = (capture_page(self.config["apps"]["chrome"]), "")
+            except (RuntimeError, comtypes.COMError) as exc:
+                self.text_page = (None, str(exc) or "Windows could not inspect the browser page.")
+        self.command_panel.show()
+        self.command_panel.raise_()
+        self.command_panel.activateWindow()
+        self.command_panel.input.setFocus()
+
+    def finish_refocus(self):
+        if not self.text_refocus or self.quitting:
+            return
+        if any(user32.GetAsyncKeyState(key) & 0x8000 for key in (0x11, 0x12, 0x20)):
+            QTimer.singleShot(50, self.finish_refocus)
+            return
+        self.text_refocus = False
+        self.text_commands.refocus_event.set()
+
+    def submit_text(self):
+        text = self.command_panel.input.text().strip()
+        if not text:
+            self.command_panel.message.setText("Enter a command.")
+            return
+        if self.text_prompt:
+            self.text_answer(text)
+            return
+        if self.active or (self.assistant.worker and self.assistant.worker.is_alive()):
+            self.command_panel.message.setText("Stop voice listening before using a text command.")
+            return
+        if self.text_commands.worker and self.text_commands.worker.is_alive():
+            self.command_panel.message.setText("A command is already running.")
+            return
+        self.command_panel.input.clear()
+        self.command_panel.input.setEnabled(False)
+        self.command_panel.send.setEnabled(False)
+        self.command_panel.message.setText("Starting local AI...")
+        self.text_commands.start(copy.deepcopy(self.config), text, self.text_target,
+                                 self.text_page, int(self.command_panel.winId()))
+
+    def text_answer(self, answer):
+        if not self.text_prompt:
+            return
+        self.text_prompt = False
+        self.command_panel.input.clear()
+        self.command_panel.input.setEnabled(False)
+        self.command_panel.send.setEnabled(False)
+        self.command_panel.confirm.hide()
+        self.text_commands.answer(answer)
+
+    def cancel_text(self):
+        self.text_prompt = False
+        self.text_refocus = False
+        self.text_commands.stop()
+        self.command_panel.hide()
+
+    def poll_text(self):
+        try:
+            while True:
+                kind, value = self.text_commands.events.get_nowait()
+                if kind in ("text_status", "text_response", "text_error"):
+                    if kind != "text_status" or value.startswith(("Starting local AI", "Heard:")):
+                        self.command_panel.message.setText(value.replace("Say confirm or cancel.",
+                                                                         "Choose Confirm or Cancel."))
+                    if kind == "text_error":
+                        self.command_panel.show()
+                elif kind == "phase":
+                    self.text_confirmation = value == "confirmation"
+                elif kind == "text_prompt":
+                    self.text_prompt = True
+                    is_confirmation = self.text_confirmation
+                    self.command_panel.confirm.setVisible(is_confirmation)
+                    self.command_panel.input.setEnabled(not is_confirmation)
+                    self.command_panel.send.setEnabled(not is_confirmation)
+                    self.command_panel.show()
+                    self.command_panel.raise_()
+                    self.command_panel.activateWindow()
+                    if not is_confirmation:
+                        self.command_panel.input.setFocus()
+                elif kind == "text_refocus":
+                    self.text_refocus = True
+                    self.command_panel.hide()
+                    self.status.setText("Select the original field, then press Ctrl+Alt+Space.")
+                    if self.tray_available:
+                        self.tray.showMessage("Jarvis", "Select the original field, then press Ctrl+Alt+Space.",
+                                              QSystemTrayIcon.MessageIcon.Information, 10000)
+                elif kind == "text_done":
+                    self.text_prompt = False
+                    self.text_refocus = False
+                    self.command_panel.input.setEnabled(True)
+                    self.command_panel.send.setEnabled(True)
+                    self.command_panel.confirm.hide()
+                    if self.command_panel.isVisible():
+                        self.command_panel.input.setFocus()
+        except queue.Empty:
+            pass
 
     def tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -415,6 +619,12 @@ class MainWindow(QMainWindow):
     def exit_app(self):
         if not self.quitting:
             self.quitting = True
+            self.text_commands.stop()
+            self.command_panel.hide()
+            if self.hotkey_registered:
+                user32.UnregisterHotKey(int(self.winId()), 0x4A52)
+                self.hotkey_registered = False
+            self.application.removeNativeEventFilter(self.hotkey_filter)
             self.setEnabled(False)
             self.stop_listening()
             self.overlays.set_state("idle", False)

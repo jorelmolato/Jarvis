@@ -12,6 +12,7 @@ import comtypes.client
 import uiautomation as auto
 
 from .audio import Speech, resolve_microphone
+from .browser import capture_page, find_matches, invoke_match
 from .intent import Intent, interpret, normalized, verify_transcript, website_request
 from .server import LocalServer
 from .voice import DEFAULT_VOICE, VOICES, Voice
@@ -170,7 +171,8 @@ class Assistant:
             self.phase("idle")
             self.events.put(("done", ""))
 
-    def listen_loop(self, config, speech, port, status, speak):
+    def listen_loop(self, config, speech, port, status, speak, *, target_snapshot=None, refocus=None,
+                    page_snapshot=None, panel_window=None):
         speak_response = speak
 
         def speak(message):
@@ -197,15 +199,18 @@ class Assistant:
                 speak("Stopping.")
                 self.stop_event.set()
                 break
-            try:
-                target = focused_target(config["dictation_fields"], config["apps"])
-                target_error = ""
-            except RuntimeError as exc:
-                target = None
-                target_error = str(exc)
-            except comtypes.COMError:
-                target = None
-                target_error = "Windows could not inspect the selected field."
+            if target_snapshot is not None:
+                target, target_error = target_snapshot
+            else:
+                try:
+                    target = focused_target(config["dictation_fields"], config["apps"])
+                    target_error = ""
+                except RuntimeError as exc:
+                    target = None
+                    target_error = str(exc)
+                except comtypes.COMError:
+                    target = None
+                    target_error = "Windows could not inspect the selected field."
             try:
                 self.phase("processing")
                 status(f"Heard: {transcript} (processing locally)")
@@ -294,6 +299,59 @@ class Assistant:
                             continue
                     if open_website(config["apps"]["chrome"], intent.text, self.stop_event):
                         speak(f"Requested {intent.text} in Chrome.")
+                elif intent.action == "page_click":
+                    if "chrome" not in config["apps"]:
+                        raise RuntimeError("Configure Chrome before navigating a page.")
+                    if page_snapshot is None:
+                        page = capture_page(config["apps"]["chrome"])
+                    else:
+                        page, page_error = page_snapshot
+                        if page is None:
+                            raise RuntimeError(page_error)
+                    matches = find_matches(page, config["apps"]["chrome"], panel_window,
+                                           intent.text, self.stop_event)
+                    if self.stop_event.is_set():
+                        break
+                    if not matches:
+                        speak(f"No visible matching link or button found for {intent.text}.")
+                        continue
+                    if len(matches) > 10:
+                        speak("There are more than ten matching page elements. Please be more specific.")
+                        continue
+                    selected = matches[0]
+                    if len(matches) > 1:
+                        self.phase("command")
+                        choices = "; ".join(f"{i}. {item.name} ({'link' if item.kind == 'HyperlinkControl' else 'button'})"
+                                            for i, item in enumerate(matches, 1))
+                        speak(f"Choose a page item by number, or cancel. "
+                              f"Items are ordered top to bottom, then left to right: {choices}")
+                        status("Choose a page item.")
+                        answer = normalized(speech.listen(timeout=12))
+                        if self.stop_event.is_set():
+                            break
+                        numbers = {"one": 1, "first": 1, "two": 2, "second": 2,
+                                   "three": 3, "third": 3, "four": 4, "fourth": 4,
+                                   "five": 5, "fifth": 5, "six": 6, "sixth": 6,
+                                   "seven": 7, "seventh": 7, "eight": 8, "eighth": 8,
+                                   "nine": 9, "ninth": 9, "ten": 10, "tenth": 10}
+                        answer = re.sub(r"^(?:option|number) ", "", answer)
+                        choice = int(answer) if answer.isascii() and answer.isdigit() else numbers.get(answer, 0)
+                        if not 1 <= choice <= len(matches):
+                            speak("Cancelled: no valid page item was selected.")
+                            continue
+                        selected = matches[choice - 1]
+                    if selected.kind != "HyperlinkControl":
+                        self.phase("confirmation")
+                        speak(f"Activate button {selected.name}? Say confirm or cancel.")
+                        status("Waiting for confirmation.")
+                        answer = speech.listen(timeout=8)
+                        if self.stop_event.is_set():
+                            break
+                        if answer.strip().lower() not in ("confirm", "yes confirm"):
+                            speak("Cancelled.")
+                            continue
+                    if invoke_match(page, config["apps"]["chrome"], panel_window, selected, self.stop_event):
+                        speak(f"Activation requested for {selected.name}.")
                 elif intent.action == "dictate":
                     if target is None:
                         speak(target_error)
@@ -306,6 +364,10 @@ class Assistant:
                         break
                     if answer.strip().lower() not in ("confirm", "yes confirm"):
                         speak("Cancelled.")
+                        continue
+                    if refocus is not None and not refocus():
+                        if not self.stop_event.is_set():
+                            speak("Cancelled: the target field was not selected in time.")
                         continue
                     if dictate(target, intent.text, self.stop_event, config["dictation_fields"], config["apps"]):
                         speak("Text input sent.")
