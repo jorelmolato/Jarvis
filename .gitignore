@@ -1,5 +1,9 @@
 .venv/
+.venv-kokoro/
 __pycache__/
 models/
 runtime/
 config.json
+/history.log
+build/
+dist/

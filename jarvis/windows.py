@@ -1,5 +1,6 @@
 import ctypes
 import os
+import re
 import subprocess
 import time
 from ctypes import wintypes
@@ -86,6 +87,21 @@ def launch(path):
     if not os.path.isfile(path) or not path.lower().endswith(".exe"):
         raise RuntimeError("The configured application is not an executable file.")
     subprocess.Popen([path], close_fds=True)
+
+
+def open_website(chrome_path, host, stop):
+    labels = host.split(".")
+    if (len(host) > 253 or len(labels) < 2
+            or not re.fullmatch(r"[a-z]{2,63}", labels[-1])
+            or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                   for label in labels[:-1])):
+        raise ValueError("The website domain is not valid.")
+    if not os.path.isfile(chrome_path) or not chrome_path.lower().endswith(".exe"):
+        raise RuntimeError("The configured Chrome application is not an executable file.")
+    if stop.is_set():
+        return False
+    subprocess.Popen([chrome_path, "https://" + host], close_fds=True)
+    return True
 
 
 def _key(vk, up=False):

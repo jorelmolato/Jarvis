@@ -2,3 +2,5 @@ vosk==0.3.45
 sounddevice==0.5.3
 uiautomation==2.0.29
 psutil==7.0.0
+PySide6-Essentials==6.12.1
+kokoro-onnx==0.6.1

@@ -16,6 +16,33 @@ def normalized(text):
     return " ".join(re.findall(r"\w+", text.lower()))
 
 
+def website_request(transcript):
+    match = re.fullmatch(r"\s*(?:please\s+)?(?:go to|navigate to|visit|open)\s+(.+?)\s*",
+                         transcript.lower())
+    if not match:
+        return None
+    address = match.group(1)
+    if "." not in address and not re.search(r"\bdot\b", address):
+        return None
+    parts = re.split(r"\s*(?:\.|\bdot\b)\s*", address)
+    if len(parts) < 2 or not re.fullmatch(r"[a-z]{2,63}", parts[-1]):
+        raise ValueError("Please say a complete website domain, such as example dot com.")
+    labels = []
+    ambiguous = False
+    for part in parts[:-1]:
+        if not re.fullmatch(r"[a-z0-9]+(?:[ -][a-z0-9]+)*", part):
+            raise ValueError("Please say only the website domain, without a path or extra instructions.")
+        ambiguous = ambiguous or len(part.split()) > 1
+        label = "".join(part.split())
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label):
+            raise ValueError("The website domain is not valid.")
+        labels.append(label)
+    host = ".".join([*labels, parts[-1]])
+    if len(host) > 253:
+        raise ValueError("The website domain is too long.")
+    return host, ambiguous
+
+
 def verify_transcript(intent, transcript):
     heard = " " + normalized(transcript) + " "
     if any(phrase in heard for phrase in (" dont ", " don t ", " do not ", " never ", " cancel ", " stop ")):
@@ -35,6 +62,10 @@ def verify_transcript(intent, transcript):
         raise ValueError("No dictation action was clearly heard.")
     if intent.action == "dictate" and " " + normalized(intent.text) + " " not in heard:
         raise ValueError("The dictated text was not clearly heard; please repeat the request.")
+    if intent.action == "navigate":
+        website = website_request(transcript)
+        if website is None or website[0] != intent.text:
+            raise ValueError("The website was not clearly heard; please repeat the request.")
 
 
 def parse_intent(value, app_names):
@@ -55,6 +86,9 @@ def parse_intent(value, app_names):
 
 
 def interpret(transcript, app_names, model, port):
+    website = website_request(transcript)
+    if website is not None:
+        return Intent("navigate", text=website[0])
     prompt = (
         "You are a command classifier. Return only one JSON object. "
         "Use only these actions: launch, new_tab, open_chrome_tab, dictate, clarify, unsupported. "

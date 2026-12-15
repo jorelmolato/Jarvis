@@ -1,9 +1,26 @@
 import unittest
 
-from jarvis.intent import Intent, parse_intent, verify_transcript
+from jarvis.intent import Intent, interpret, parse_intent, verify_transcript, website_request
 
 
 class IntentTests(unittest.TestCase):
+    def test_spoken_website_is_derived_from_the_transcript(self):
+        self.assertEqual(website_request("go to disney plus dot com"), ("disneyplus.com", True))
+        self.assertEqual(website_request("visit wikipedia.org"), ("wikipedia.org", False))
+        intent = interpret("go to disney plus dot com", {"chrome"}, "unused", 1)
+        self.assertEqual(intent, Intent("navigate", text="disneyplus.com"))
+        verify_transcript(intent, "go to disney plus dot com")
+        with self.assertRaises(ValueError):
+            verify_transcript(Intent("navigate", text="different.com"), "go to disney plus dot com")
+
+    def test_invalid_or_multiple_website_instructions_are_rejected(self):
+        for request in ("go to disneyplus dot com then delete files",
+                        "go to https://example.com", "go to example dot com slash account",
+                        "go to 127.0.0.1", "open example.com:8080"):
+            with self.subTest(request=request), self.assertRaises(ValueError):
+                website_request(request)
+        self.assertIsNone(website_request("open chrome and a new tab"))
+
     def test_only_configured_apps_are_accepted(self):
         self.assertEqual(parse_intent({"action": "launch", "app": "chrome"}, {"chrome"}),
                          Intent("launch", app="chrome"))

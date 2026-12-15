@@ -2,6 +2,11 @@
   "wake_phrase": "hey jarvis",
   "speech_model": "models/vosk-model-small-en-us-0.15",
   "ollama_model": "qwen2.5:3b",
+  "microphone": null,
+  "voice": "bm_george",
+  "voice_volume": 100,
+  "overlay_enabled": true,
+  "start_listening": false,
   "apps": {
     "chrome": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
   },

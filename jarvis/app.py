@@ -1,29 +1,31 @@
 import json
 import os
 import queue
+import re
+import sys
+import tempfile
 import threading
-import tkinter as tk
+from datetime import datetime
 from pathlib import Path
-from tkinter import messagebox
 
 import comtypes.client
 import uiautomation as auto
 
-from .audio import Speech
-from .intent import interpret, normalized, verify_transcript
+from .audio import Speech, resolve_microphone
+from .intent import Intent, interpret, normalized, verify_transcript, website_request
 from .server import LocalServer
-from .windows import dictate, focused_target, launch, new_chrome_tab
+from .voice import DEFAULT_VOICE, VOICES, Voice
+from .windows import dictate, focused_target, launch, new_chrome_tab, open_website
 
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
 
 
-def load_config():
-    path = ROOT / "config.json"
-    if not path.exists():
-        raise RuntimeError("Copy config.example.json to config.json and configure your apps.")
-    with path.open(encoding="utf-8") as file:
-        config = json.load(file)
+class HistoryError(Exception):
+    pass
+
+
+def validate_config(config):
     if not isinstance(config, dict):
         raise ValueError("The configuration must be a JSON object.")
     wake = config.get("wake_phrase")
@@ -50,7 +52,39 @@ def load_config():
                 or not isinstance(field["app"], str) or field["app"] not in apps
                 or not isinstance(field["label"], str) or not field["label"].strip()):
             raise ValueError("Each dictation field needs a configured app and an exact accessible label.")
-    speech_path = Path(speech)
+    microphone = config.get("microphone")
+    if microphone is not None and (
+        not isinstance(microphone, dict) or set(microphone) != {"name", "hostapi"}
+        or not all(isinstance(value, str) and value.strip() for value in microphone.values())
+    ):
+        raise ValueError("Microphone must identify a device name and audio host.")
+    if not isinstance(config.get("overlay_enabled", True), bool):
+        raise ValueError("Overlay setting must be true or false.")
+    if not isinstance(config.get("start_listening", False), bool):
+        raise ValueError("Start listening setting must be true or false.")
+    volume = config.get("voice_volume", 100)
+    if isinstance(volume, bool) or not isinstance(volume, int) or not 0 <= volume <= 100:
+        raise ValueError("Voice volume must be between 0 and 100.")
+    selected_voice = config.get("voice", DEFAULT_VOICE)
+    if not isinstance(selected_voice, str) or selected_voice not in VOICES:
+        raise ValueError("Choose a supported voice in settings.")
+    return config
+
+
+def load_config(path=None):
+    path = path or ROOT / "config.json"
+    if not path.exists():
+        example = ROOT / "config.example.json"
+        if path != ROOT / "config.json" or not example.is_file():
+            raise RuntimeError("Copy config.example.json to config.json and configure your apps.")
+        with example.open(encoding="utf-8") as file:
+            config = json.load(file)
+        validate_config(config)
+        save_config(config, path)
+    with path.open(encoding="utf-8") as file:
+        config = json.load(file)
+    validate_config(config)
+    speech_path = Path(config["speech_model"])
     if not speech_path.is_absolute():
         speech_path = ROOT / speech_path
     if not speech_path.is_dir():
@@ -58,71 +92,55 @@ def load_config():
     return config, speech_path
 
 
+def save_config(config, path=None):
+    validate_config(config)
+    path = path or ROOT / "config.json"
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=".jarvis-", suffix=".tmp", delete=False) as file:
+            temp = Path(file.name)
+            json.dump(config, file, indent=2, ensure_ascii=False)
+            file.write("\n")
+        os.replace(temp, path)
+    finally:
+        if temp is not None and temp.exists():
+            temp.unlink()
+
+
 class Assistant:
-    def __init__(self, root):
-        self.root = root
+    def __init__(self):
         self.stop_event = threading.Event()
         self.events = queue.Queue()
         self.worker = None
-        self.status = tk.StringVar(value="Stopped. Microphone is off.")
-        root.title("Jarvis")
-        root.geometry("480x180")
-        root.resizable(False, False)
-        tk.Label(root, text="Local voice assistant", font=("Segoe UI", 15, "bold")).pack(pady=(15, 5))
-        tk.Label(root, textvariable=self.status, wraplength=440).pack(pady=5)
-        buttons = tk.Frame(root)
-        buttons.pack(pady=10)
-        self.start_button = tk.Button(buttons, text="Start listening", command=self.start, width=16)
-        self.start_button.pack(side="left", padx=5)
-        self.stop_button = tk.Button(buttons, text="Stop", command=self.stop, width=16, state="disabled")
-        self.stop_button.pack(side="left", padx=5)
-        root.protocol("WM_DELETE_WINDOW", self.close)
-        root.after(100, self.poll)
+        self.history_path = ROOT / "history.log"
 
-    def start(self):
-        if self.worker and self.worker.is_alive():
-            return
+    def record(self, speaker, message):
+        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        text = message.replace("\r", "\\r").replace("\n", "\\n")
         try:
-            config, path = load_config()
-        except (OSError, ValueError, RuntimeError) as exc:
-            messagebox.showerror("Jarvis setup", str(exc))
-            return
+            with self.history_path.open("a", encoding="utf-8") as file:
+                file.write(f"[{timestamp}] {speaker}: {text}\n")
+        except OSError as exc:
+            raise HistoryError(f"Cannot write history log {self.history_path}: {exc}") from exc
+
+    def start(self, config, path):
+        if self.worker and self.worker.is_alive():
+            return False
+        validate_config(config)
         self.stop_event.clear()
-        self.start_button.config(state="disabled")
-        self.stop_button.config(state="normal")
-        self.status.set("Loading local speech model...")
+        self.events.put(("status", "Loading local speech model..."))
         self.worker = threading.Thread(target=self.run, args=(config, path), daemon=True)
         self.worker.start()
+        return True
 
     def stop(self):
         self.stop_event.set()
-        self.status.set("Stopping; waiting for the current operation...")
-        self.stop_button.config(state="disabled")
+        self.events.put(("phase", "idle"))
+        self.events.put(("status", "Stopping; waiting for the current operation..."))
 
-    def close(self):
-        self.stop_event.set()
-        if self.worker and self.worker.is_alive():
-            self.status.set("Stopping...")
-            self.root.after(100, self.close)
-        else:
-            self.root.destroy()
-
-    def poll(self):
-        try:
-            while True:
-                kind, value = self.events.get_nowait()
-                if kind == "status":
-                    self.status.set(value)
-                elif kind == "error":
-                    self.status.set("Stopped. Microphone is off.")
-                    messagebox.showerror("Jarvis", value)
-                elif kind == "done":
-                    self.status.set("Stopped. Microphone is off.")
-                    self.start_button.config(state="normal")
-                    self.stop_button.config(state="disabled")
-        except queue.Empty:
-            pass
-        self.root.after(100, self.poll)
+    def phase(self, value):
+        self.events.put(("phase", value))
 
     def run(self, config, path):
         def status(message):
@@ -130,33 +148,41 @@ class Assistant:
 
         try:
             with auto.UIAutomationInitializerInThread():
-                voice = comtypes.client.CreateObject("SAPI.SpVoice")
+                status("Loading local voice model...")
+                voice = Voice(ROOT, config.get("voice", DEFAULT_VOICE),
+                              config.get("voice_volume", 100), self.stop_event)
 
                 def speak(message):
                     status(message)
                     if not self.stop_event.is_set():
-                        voice.Speak(message, 1)
-                        while not voice.WaitUntilDone(100):
-                            if self.stop_event.is_set():
-                                voice.Speak("", 3)
-                                break
+                        voice.speak(message)
 
                 with LocalServer(ROOT, config["ollama_model"], self.stop_event) as server:
                     if self.stop_event.is_set():
                         return
                     status("Starting microphone...")
-                    with Speech(path, config["wake_phrase"], self.stop_event) as speech:
+                    device = resolve_microphone(config.get("microphone"))
+                    with Speech(path, config["wake_phrase"], self.stop_event, device=device) as speech:
                         self.listen_loop(config, speech, server.port, status, speak)
         except Exception as exc:
             self.events.put(("error", f"{type(exc).__name__}: {exc}"))
         finally:
+            self.phase("idle")
             self.events.put(("done", ""))
 
     def listen_loop(self, config, speech, port, status, speak):
+        speak_response = speak
+
+        def speak(message):
+            self.record("Jarvis", message)
+            speak_response(message)
+
         while not self.stop_event.is_set():
+            self.phase("idle")
             status(f"Listening for '{config['wake_phrase']}'.")
             if not speech.listen(wake=True):
                 continue
+            self.phase("command")
             speak("Yes?")
             if self.stop_event.is_set():
                 break
@@ -165,6 +191,8 @@ class Assistant:
             if not transcript:
                 speak("I did not hear a request.")
                 continue
+            self.record("You", transcript)
+            self.events.put(("heard", transcript))
             if normalized(transcript) in ("stop", "stop listening", "go to sleep"):
                 speak("Stopping.")
                 self.stop_event.set()
@@ -179,7 +207,8 @@ class Assistant:
                 target = None
                 target_error = "Windows could not inspect the selected field."
             try:
-                status("Interpreting locally...")
+                self.phase("processing")
+                status(f"Heard: {transcript} (processing locally)")
                 results = queue.Queue(maxsize=1)
 
                 def run_model():
@@ -200,7 +229,42 @@ class Assistant:
                 if not ok:
                     raise result
                 intent = result
-                verify_transcript(intent, transcript)
+                website_source = transcript
+                website_recovered = False
+                try:
+                    verify_transcript(intent, transcript)
+                except ValueError:
+                    verify_transcript(Intent("unsupported"), transcript)
+                    if not re.search(r"\.|\bdot\b", transcript, re.IGNORECASE):
+                        raise
+                    intent = Intent("clarify")
+                if intent.action in ("unsupported", "clarify") and re.search(
+                    r"\.|\bdot\b", transcript, re.IGNORECASE
+                ):
+                    self.phase("command")
+                    speak("I may have heard a website. Say only the domain, or say cancel.")
+                    if self.stop_event.is_set():
+                        break
+                    status("Listening for the website domain.")
+                    answer = speech.listen(timeout=12)
+                    if self.stop_event.is_set():
+                        break
+                    if not answer:
+                        speak("I did not hear a website domain.")
+                        continue
+                    self.record("You", answer)
+                    self.events.put(("heard", answer))
+                    if normalized(answer) == "cancel":
+                        speak("Cancelled.")
+                        continue
+                    verify_transcript(Intent("unsupported"), answer)
+                    website_source = "open " + answer
+                    website = website_request(website_source)
+                    if website is None:
+                        raise ValueError("Please say a complete website domain, such as example dot com.")
+                    intent = Intent("navigate", text=website[0])
+                    verify_transcript(intent, website_source)
+                    website_recovered = True
                 if intent.action == "launch":
                     if self.stop_event.is_set():
                         break
@@ -212,10 +276,29 @@ class Assistant:
                     if new_chrome_tab(config["apps"]["chrome"], self.stop_event,
                                       open_if_missing=intent.action == "open_chrome_tab"):
                         speak("New tab shortcut sent to Chrome.")
+                elif intent.action == "navigate":
+                    if "chrome" not in config["apps"]:
+                        raise RuntimeError("Configure Chrome before opening a website.")
+                    website = website_request(website_source)
+                    if website is None:
+                        raise ValueError("The website was not clearly heard; please repeat the request.")
+                    if website_recovered or website[1]:
+                        self.phase("confirmation")
+                        speak(f"I heard {intent.text}. Open this website? Say confirm or cancel.")
+                        status(f"Confirm website: {intent.text}")
+                        answer = speech.listen(timeout=8)
+                        if self.stop_event.is_set():
+                            break
+                        if answer.strip().lower() not in ("confirm", "yes confirm"):
+                            speak("Cancelled.")
+                            continue
+                    if open_website(config["apps"]["chrome"], intent.text, self.stop_event):
+                        speak(f"Requested {intent.text} in Chrome.")
                 elif intent.action == "dictate":
                     if target is None:
                         speak(target_error)
                         continue
+                    self.phase("confirmation")
                     speak(f"Type {intent.text} into {target.label}? Say confirm or cancel.")
                     status("Waiting for confirmation.")
                     answer = speech.listen(timeout=8)
@@ -235,10 +318,9 @@ class Assistant:
 
 
 def main():
-    root = tk.Tk()
-    Assistant(root)
-    root.mainloop()
+    from .ui import main as run_ui
+    return run_ui()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

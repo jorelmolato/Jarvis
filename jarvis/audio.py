@@ -7,12 +7,39 @@ import sounddevice as sd
 from vosk import KaldiRecognizer, Model, SetLogLevel
 
 
+def microphones():
+    hosts = sd.query_hostapis()
+    devices = sd.query_devices()
+    return [
+        (index, {"name": device["name"], "hostapi": hosts[device["hostapi"]]["name"]})
+        for index, device in enumerate(devices) if device["max_input_channels"] > 0
+    ]
+
+
+def resolve_microphone(selection):
+    if selection is None:
+        device = sd.default.device[0]
+        if device is None or device < 0:
+            raise RuntimeError("No default microphone is available.")
+    else:
+        matches = [index for index, identity in microphones() if identity == selection]
+        if len(matches) != 1:
+            raise RuntimeError("The selected microphone is unavailable or ambiguous. Choose it again in settings.")
+        device = matches[0]
+    try:
+        sd.check_input_settings(device=device, channels=1, dtype="int16", samplerate=16000)
+    except (sd.PortAudioError, ValueError) as exc:
+        raise RuntimeError("The selected microphone does not support 16 kHz mono input.") from exc
+    return device
+
+
 class Speech:
-    def __init__(self, path, wake_phrase, stop):
+    def __init__(self, path, wake_phrase, stop, device=None):
         SetLogLevel(-1)
         self.model = Model(str(path))
         self.wake_phrase = wake_phrase.lower().strip()
         self.stop = stop
+        self.device = device
         self.samples = queue.Queue(maxsize=80)
         self.collecting = threading.Event()
         self.stream = None
@@ -31,7 +58,7 @@ class Speech:
         self.audio_error = None
         self.stream = sd.RawInputStream(
             samplerate=16000, blocksize=4000, dtype="int16",
-            channels=1, callback=callback,
+            channels=1, callback=callback, device=self.device,
         )
         try:
             self.stream.start()

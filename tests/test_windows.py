@@ -83,6 +83,18 @@ class WindowSafetyTests(unittest.TestCase):
         self.assertEqual([(key.ki.wVk, key.ki.dwFlags) for key in keys],
                          [(0x11, 0), (0x54, 0), (0x54, 2), (0x11, 2)])
 
+    @patch("jarvis.windows.subprocess.Popen")
+    @patch("jarvis.windows.os.path.isfile", return_value=True)
+    def test_website_is_opened_in_chrome_without_a_shell(self, isfile, popen):
+        self.assertTrue(windows.open_website("C:\\chrome.exe", "disneyplus.com", self.stop))
+        popen.assert_called_once_with(["C:\\chrome.exe", "https://disneyplus.com"], close_fds=True)
+        for host in ("example.com/path", "example.com:8080", "127.0.0.1", "example.com;notepad"):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                windows.open_website("C:\\chrome.exe", host, self.stop)
+        self.stop.set()
+        self.assertFalse(windows.open_website("C:\\chrome.exe", "example.com", self.stop))
+        popen.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
