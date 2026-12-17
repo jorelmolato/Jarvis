@@ -34,31 +34,130 @@ class AssistantTests(unittest.TestCase):
         self.target = Target(123, (1, 2), "Message")
         self.spoken = []
 
-    @patch("jarvis.app.dictate")
-    @patch("jarvis.app.interpret", return_value=Intent("dictate", text="hello"))
+    @patch("jarvis.app.focused_target", return_value=None)
+    @patch("jarvis.app.interpret", return_value=Intent("unsupported"))
+    def test_shortcut_bypasses_wake_phrase_and_signals_ready(self, interpret, focused):
+        assistant = self.assistant
+        assistant.shortcut_event.set()
+        calls = []
+
+        class ShortcutSpeech:
+            def listen(self, **kwargs):
+                calls.append(kwargs)
+                if kwargs.get("wake"):
+                    if len(calls) == 1:
+                        self_assert.assertTrue(kwargs["trigger"].is_set())
+                        return None
+                    assistant.stop_event.set()
+                    return ""
+                self_assert.assertFalse(assistant.shortcut_allowed)
+                kwargs["on_ready"]()
+                self_assert.assertIn(("phase", "command"), list(assistant.events.queue))
+                return "do something"
+
+        self_assert = self
+        assistant.listen_loop(self.config, ShortcutSpeech(), 1234, lambda _: None, self.spoken.append,
+                              shortcut_enabled=True)
+        interpret.assert_called_once()
+        self.assertEqual(interpret.call_args.args[0], "do something")
+        self.assertNotIn("Yes?", self.spoken)
+        self.assertIn(("heard", "do something"), list(assistant.events.queue))
+
+    def test_shortcut_requests_are_not_queued_while_busy(self):
+        self.assertFalse(self.assistant.request_command())
+        self.assistant.shortcut_allowed = True
+        self.assertTrue(self.assistant.request_command())
+        self.assertFalse(self.assistant.request_command())
+        self.assistant.stop()
+        self.assertFalse(self.assistant.request_command())
+
+    @patch("jarvis.app.dictate", return_value=True)
+    @patch("jarvis.app.interpret", return_value=Intent("dictate", text="where are you"))
     @patch("jarvis.app.focused_target")
-    def test_dictation_requires_confirmation(self, focused, interpret, dictate):
-        focused.return_value = self.target
-        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "type hello", "cancel"])
-        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
-        dictate.assert_not_called()
-        self.assertIn("Cancelled.", self.spoken)
+    def test_shortcut_captures_focused_field_before_transcription(self, focused, interpret, dictate):
+        focused.side_effect = [self.target, RuntimeError("Focus changed")]
+        self.assistant.shortcut_event.set()
+        assistant = self.assistant
+
+        class ShortcutSpeech:
+            def __init__(self):
+                self.count = 0
+
+            def listen(self, **kwargs):
+                self.count += 1
+                if self.count == 1:
+                    return None
+                if self.count == 2:
+                    self_assert.assertEqual(focused.call_count, 1)
+                    kwargs["on_ready"]()
+                    return "type in where are you"
+                assistant.stop_event.set()
+                return ""
+
+        self_assert = self
+        self.assistant.listen_loop(self.config, ShortcutSpeech(), 1234, lambda _: None, self.spoken.append,
+                                   shortcut_enabled=True)
+        dictate.assert_called_once_with(self.target, "where are you", self.assistant.stop_event)
+        self.assertEqual(focused.call_count, 1)
 
     @patch("jarvis.app.dictate", return_value=True)
     @patch("jarvis.app.interpret", return_value=Intent("dictate", text="hello"))
     @patch("jarvis.app.focused_target")
-    def test_confirmed_dictation_uses_original_target(self, focused, interpret, dictate):
+    def test_shortcut_can_use_field_selected_while_listening(self, focused, interpret, dictate):
+        focused.side_effect = [RuntimeError("Select an accessible text field first."), self.target]
+        self.assistant.shortcut_event.set()
+        assistant = self.assistant
+
+        class ShortcutSpeech:
+            def __init__(self):
+                self.count = 0
+
+            def listen(self, **kwargs):
+                self.count += 1
+                if self.count == 1:
+                    return None
+                if self.count == 2:
+                    kwargs["on_ready"]()
+                    return "type hello"
+                assistant.stop_event.set()
+                return ""
+
+        self.assistant.listen_loop(self.config, ShortcutSpeech(), 1234, lambda _: None, self.spoken.append,
+                                   shortcut_enabled=True)
+        self.assertEqual(focused.call_count, 2)
+        dictate.assert_called_once()
+
+    @patch("jarvis.app.dictate", return_value=True)
+    @patch("jarvis.app.interpret", return_value=Intent("dictate", text="hello"))
+    @patch("jarvis.app.focused_target")
+    def test_dictation_types_without_confirmation(self, focused, interpret, dictate):
         focused.return_value = self.target
-        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "type hello", "confirm"])
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "type hello"])
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
-        dictate.assert_called_once_with(self.target, "hello", self.assistant.stop_event,
-                                        self.config["dictation_fields"], self.config["apps"])
-        phases = []
-        while not self.assistant.events.empty():
-            kind, value = self.assistant.events.get_nowait()
-            if kind == "phase":
-                phases.append(value)
-        self.assertEqual(phases[:4], ["idle", "command", "processing", "confirmation"])
+        dictate.assert_called_once_with(self.target, "hello", self.assistant.stop_event)
+        self.assertIn("Text input sent.", self.spoken)
+
+    @patch("jarvis.app.dictate", return_value=True)
+    @patch("jarvis.app.focused_target")
+    def test_password_dictation_is_not_logged_or_displayed(self, focused, dictate):
+        focused.return_value = Target(123, (1, 2), "selected field", True)
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "type private secret"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        self.assertEqual(dictate.call_args.args[1], "private secret")
+        self.assertNotIn("private secret", self.assistant.history_path.read_text(encoding="utf-8"))
+        self.assertNotIn("private secret", repr(list(self.assistant.events.queue)))
+        self.assertNotIn("private secret", repr(self.spoken))
+
+    @patch("jarvis.app.launch_installed_app")
+    @patch("jarvis.app.find_installed_app")
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_voice_launches_an_installed_app(self, focused, find, launch_app):
+        item = object()
+        find.return_value = item
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "open sample app"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        find.assert_called_once_with("sample app")
+        launch_app.assert_called_once_with(item)
 
     @patch("jarvis.app.interpret")
     def test_voice_stop_does_not_invoke_model(self, interpret):

@@ -13,10 +13,11 @@ import uiautomation as auto
 
 from .audio import Speech, resolve_microphone
 from .browser import capture_page, find_matches, invoke_match
-from .intent import Intent, interpret, normalized, verify_transcript, website_request
+from .hotkeys import DEFAULT_LISTENING_SHORTCUT, parse_listening_shortcut
+from .intent import Intent, application_request, interpret, normalized, verify_transcript, website_request
 from .server import LocalServer
 from .voice import DEFAULT_VOICE, VOICES, Voice
-from .windows import dictate, focused_target, launch, new_chrome_tab, open_website
+from .windows import dictate, find_installed_app, focused_target, launch, launch_installed_app, new_chrome_tab, open_website
 
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
@@ -33,26 +34,18 @@ def validate_config(config):
     model = config.get("ollama_model")
     speech = config.get("speech_model")
     apps = config.get("apps")
-    fields = config.get("dictation_fields")
     if not isinstance(wake, str) or not wake.strip():
         raise ValueError("Configure a nonempty wake_phrase.")
     if not isinstance(model, str) or not model.strip():
         raise ValueError("Configure a nonempty ollama_model.")
     if not isinstance(speech, str) or not speech.strip():
         raise ValueError("Configure a speech_model path.")
-    if not isinstance(apps, dict) or not apps:
-        raise ValueError("Configure at least one app.")
+    if not isinstance(apps, dict):
+        raise ValueError("Configure apps as an object.")
     for name, executable in apps.items():
         if (not isinstance(name, str) or not name.strip() or name != name.lower()
                 or not isinstance(executable, str) or not os.path.isabs(executable)):
             raise ValueError("App names must be lowercase and their executable paths absolute.")
-    if not isinstance(fields, list):
-        raise ValueError("Configure dictation_fields as a list.")
-    for field in fields:
-        if (not isinstance(field, dict) or set(field) != {"app", "label"}
-                or not isinstance(field["app"], str) or field["app"] not in apps
-                or not isinstance(field["label"], str) or not field["label"].strip()):
-            raise ValueError("Each dictation field needs a configured app and an exact accessible label.")
     microphone = config.get("microphone")
     if microphone is not None and (
         not isinstance(microphone, dict) or set(microphone) != {"name", "hostapi"}
@@ -63,6 +56,7 @@ def validate_config(config):
         raise ValueError("Overlay setting must be true or false.")
     if not isinstance(config.get("start_listening", False), bool):
         raise ValueError("Start listening setting must be true or false.")
+    parse_listening_shortcut(config.get("listening_shortcut", DEFAULT_LISTENING_SHORTCUT))
     volume = config.get("voice_volume", 100)
     if isinstance(volume, bool) or not isinstance(volume, int) or not 0 <= volume <= 100:
         raise ValueError("Voice volume must be between 0 and 100.")
@@ -115,6 +109,9 @@ class Assistant:
         self.events = queue.Queue()
         self.worker = None
         self.history_path = ROOT / "history.log"
+        self.shortcut_event = threading.Event()
+        self.shortcut_lock = threading.Lock()
+        self.shortcut_allowed = False
 
     def record(self, speaker, message):
         timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -125,11 +122,16 @@ class Assistant:
         except OSError as exc:
             raise HistoryError(f"Cannot write history log {self.history_path}: {exc}") from exc
 
-    def start(self, config, path):
+    def start(self, config, path, *, shortcut=False):
         if self.worker and self.worker.is_alive():
             return False
         validate_config(config)
         self.stop_event.clear()
+        with self.shortcut_lock:
+            self.shortcut_event.clear()
+            self.shortcut_allowed = True
+            if shortcut:
+                self.shortcut_event.set()
         self.events.put(("status", "Loading local speech model..."))
         self.worker = threading.Thread(target=self.run, args=(config, path), daemon=True)
         self.worker.start()
@@ -137,11 +139,21 @@ class Assistant:
 
     def stop(self):
         self.stop_event.set()
+        with self.shortcut_lock:
+            self.shortcut_allowed = False
+            self.shortcut_event.clear()
         self.events.put(("phase", "idle"))
         self.events.put(("status", "Stopping; waiting for the current operation..."))
 
     def phase(self, value):
         self.events.put(("phase", value))
+
+    def request_command(self):
+        with self.shortcut_lock:
+            if not self.shortcut_allowed or self.shortcut_event.is_set() or self.stop_event.is_set():
+                return False
+            self.shortcut_event.set()
+            return True
 
     def run(self, config, path):
         def status(message):
@@ -163,62 +175,107 @@ class Assistant:
                         return
                     status("Starting microphone...")
                     device = resolve_microphone(config.get("microphone"))
-                    with Speech(path, config["wake_phrase"], self.stop_event, device=device) as speech:
-                        self.listen_loop(config, speech, server.port, status, speak)
+                    status("Loading command speech model...")
+                    with Speech(path, config["wake_phrase"], self.stop_event, device=device,
+                                whisper_path=ROOT / "models" / "faster-whisper-small.en") as speech:
+                        self.listen_loop(config, speech, server.port, status, speak, shortcut_enabled=True)
         except Exception as exc:
             self.events.put(("error", f"{type(exc).__name__}: {exc}"))
         finally:
+            with self.shortcut_lock:
+                self.shortcut_allowed = False
+                self.shortcut_event.clear()
             self.phase("idle")
             self.events.put(("done", ""))
 
     def listen_loop(self, config, speech, port, status, speak, *, target_snapshot=None, refocus=None,
-                    page_snapshot=None, panel_window=None):
+                    page_snapshot=None, panel_window=None, shortcut_enabled=False):
         speak_response = speak
 
         def speak(message):
             self.record("Jarvis", message)
             speak_response(message)
 
+        def capture_target():
+            try:
+                return focused_target(), ""
+            except RuntimeError as exc:
+                return None, str(exc)
+            except comtypes.COMError:
+                return None, "Windows could not inspect the selected field."
+
         while not self.stop_event.is_set():
             self.phase("idle")
             status(f"Listening for '{config['wake_phrase']}'.")
-            if not speech.listen(wake=True):
-                continue
-            self.phase("command")
-            speak("Yes?")
+            if shortcut_enabled:
+                with self.shortcut_lock:
+                    self.shortcut_allowed = True
+                wake_result = speech.listen(wake=True, trigger=self.shortcut_event)
+                with self.shortcut_lock:
+                    shortcut = self.shortcut_event.is_set()
+                    self.shortcut_event.clear()
+                    self.shortcut_allowed = False
+            else:
+                wake_result = speech.listen(wake=True)
+                shortcut = False
             if self.stop_event.is_set():
                 break
-            status("Listening for your request.")
-            transcript = speech.listen(timeout=12)
+            if not shortcut and not wake_result:
+                continue
+            command_target = None
+            if shortcut:
+                if target_snapshot is None:
+                    captured = capture_target()
+                    if captured[0] is not None:
+                        command_target = captured
+
+                def ready():
+                    self.phase("command")
+                    status("Listening for your request.")
+
+                transcript = speech.listen(timeout=12, on_ready=ready)
+            else:
+                self.phase("command")
+                speak("Yes?")
+                if self.stop_event.is_set():
+                    break
+                status("Listening for your request.")
+                transcript = speech.listen(timeout=12)
             if not transcript:
                 speak("I did not hear a request.")
                 continue
-            self.record("You", transcript)
-            self.events.put(("heard", transcript))
             if normalized(transcript) in ("stop", "stop listening", "go to sleep"):
+                self.record("You", transcript)
+                self.events.put(("heard", transcript))
                 speak("Stopping.")
                 self.stop_event.set()
                 break
             if target_snapshot is not None:
                 target, target_error = target_snapshot
+            elif command_target is not None:
+                target, target_error = command_target
             else:
-                try:
-                    target = focused_target(config["dictation_fields"], config["apps"])
-                    target_error = ""
-                except RuntimeError as exc:
-                    target = None
-                    target_error = str(exc)
-                except comtypes.COMError:
-                    target = None
-                    target_error = "Windows could not inspect the selected field."
+                target, target_error = capture_target()
+            sensitive = target is not None and target.is_password
+            is_dictation = bool(re.match(r"\s*(?:please\s+)?(?:type|write|dictate)\b", transcript, re.IGNORECASE))
+            displayed_transcript = ("[dictation hidden]" if sensitive or (is_dictation and target is None)
+                                    else transcript)
+            self.record("You", "[dictation text omitted]" if is_dictation else displayed_transcript)
+            self.events.put(("heard", displayed_transcript))
             try:
                 self.phase("processing")
-                status(f"Heard: {transcript} (processing locally)")
+                status(f"Heard: {displayed_transcript} (processing locally)")
                 results = queue.Queue(maxsize=1)
+                installed_app = None
+                app_name = application_request(transcript)
+                if app_name and normalized(app_name) not in {normalized(name) for name in config["apps"]}:
+                    installed_app = find_installed_app(app_name)
 
                 def run_model():
                     try:
-                        results.put((True, interpret(transcript, config["apps"], config["ollama_model"], port)))
+                        intent = (Intent("launch", app=app_name) if installed_app is not None
+                                  else interpret(transcript, config["apps"], config["ollama_model"], port))
+                        results.put((True, intent))
                     except Exception as exc:
                         results.put((False, exc))
 
@@ -273,7 +330,10 @@ class Assistant:
                 if intent.action == "launch":
                     if self.stop_event.is_set():
                         break
-                    launch(config["apps"][intent.app])
+                    if installed_app is not None:
+                        launch_installed_app(installed_app)
+                    else:
+                        launch(config["apps"][intent.app])
                     speak(f"Launch requested for {intent.app}.")
                 elif intent.action in ("new_tab", "open_chrome_tab"):
                     if "chrome" not in config["apps"]:
@@ -356,20 +416,11 @@ class Assistant:
                     if target is None:
                         speak(target_error)
                         continue
-                    self.phase("confirmation")
-                    speak(f"Type {intent.text} into {target.label}? Say confirm or cancel.")
-                    status("Waiting for confirmation.")
-                    answer = speech.listen(timeout=8)
-                    if self.stop_event.is_set():
-                        break
-                    if answer.strip().lower() not in ("confirm", "yes confirm"):
-                        speak("Cancelled.")
-                        continue
                     if refocus is not None and not refocus():
                         if not self.stop_event.is_set():
                             speak("Cancelled: the target field was not selected in time.")
                         continue
-                    if dictate(target, intent.text, self.stop_event, config["dictation_fields"], config["apps"]):
+                    if dictate(target, intent.text, self.stop_event):
                         speak("Text input sent.")
                 elif intent.action == "clarify":
                     speak("Please repeat with a specific supported action.")

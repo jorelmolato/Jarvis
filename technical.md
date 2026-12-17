@@ -2,14 +2,14 @@
 
 Jarvis is a local Windows assistant with three separate AI-related components:
 
-1. **Vosk** converts spoken audio into text.
+1. **Vosk** detects the wake phrase and speech endpoints; **faster-whisper** transcribes commands and spoken replies.
 2. **Qwen 2.5 3B**, served by Ollama, classifies commands that are not handled by a direct parser.
 3. **Kokoro** converts Jarvis's responses into speech.
 
 Qwen does not directly control the computer. It suggests one of a small number of actions; Python code checks the suggestion and calls a predefined function.
 
 ```text
-Voice -> Vosk ----+
+Voice -> Vosk / faster-whisper --+
                   +-> Command text -> Direct parsers or Qwen -> Validation -> Windows action
 Text -------------+                                             |
                                                                 +-> UI response / Kokoro voice
@@ -19,27 +19,29 @@ The code starts at [jarvis_entry.py](jarvis_entry.py), with the main assistant l
 
 ## 1. Starting Jarvis
 
-The PySide6 desktop interface loads settings such as the wake phrase, microphone, voice, configured applications, and approved dictation fields. Settings are stored in `config.json` beside the executable or, when running from source, in the repository directory. The system tray normally keeps Jarvis running when its window is closed or minimized.
+The PySide6 desktop interface loads settings such as the wake phrase, microphone, voice, and optional application aliases. Settings are stored in `config.json` beside the executable or, when running from source, in the repository directory. The system tray normally keeps Jarvis running when its window is closed or minimized.
 
 There are two input paths:
 
 - **Voice:** Start listening, say the wake phrase, then speak a request.
 - **Text:** Stop voice listening and use the command panel, opened with Ctrl+Alt+Space, the tray, or the main window.
 
+The configurable global listening shortcut (Ctrl+I by default) starts listening if needed, bypasses the wake phrase, and displays the command glow when ready. After the command, wake-phrase listening continues until stopped.
+
 Text mode does not start the microphone. The UI prevents starting a text command while voice listening is active.
 
 ## 2. Voice: audio becomes text
 
-When voice listening starts, the worker loads Kokoro, starts its own local Ollama server, selects the microphone, and loads the Vosk speech model. The microphone stream uses 16 kHz, mono, 16-bit audio. Audio samples are queued while Jarvis is listening, rather than being saved to an audio file.
+When voice listening starts, the worker loads Kokoro, starts its own local Ollama server, selects the microphone, and loads the Vosk and faster-whisper models. The microphone stream uses 16 kHz, mono, 16-bit audio. Audio samples are queued while Jarvis is listening, rather than being saved to an audio file.
 
-Vosk first listens with a limited grammar containing the configured wake phrase. When it recognizes that phrase, Jarvis says "Yes?" and listens for a request using a general recognizer:
+Vosk first listens with a limited grammar containing the configured wake phrase. When it recognizes that phrase, Jarvis says "Yes?" and listens for a request. The shortcut bypasses this wake step. Vosk detects an utterance endpoint and faster-whisper transcribes the audio on the CPU, with voice activity detection to filter silence:
 
 ```text
 You say:       "open chrome"
-Vosk returns:  "open chrome"
+Whisper returns: "open chrome"
 ```
 
-Vosk produces text; it does not choose an action. A recognition error happens before the command parser or Qwen sees the request. The main window's **Last heard** display shows the recognized command.
+Whisper produces text; it does not choose an action. A recognition error happens before the command parser or Qwen sees the request. The main window's **Last heard** display shows the recognized command.
 
 See [jarvis/audio.py](jarvis/audio.py) and `Assistant.run` in [jarvis/app.py](jarvis/app.py).
 
@@ -53,10 +55,12 @@ Each text command starts a local Ollama server, runs one command through the sha
 
 ## 4. Direct parsing comes before the LLM
 
-`interpret` in [jarvis/intent.py](jarvis/intent.py) first tries two deterministic parsers:
+Before invoking Qwen, Jarvis tries deterministic matching and parsing:
 
-1. **Website requests**, such as `go to disney plus dot com`, `visit wikipedia.org`, or `open example.com`. Python extracts and validates the domain; Qwen does not choose it.
-2. **Page-item requests**, such as `click up` or `open avengers`. Python extracts a target label for a link or button on the active Chrome page. Website parsing takes precedence. An exact configured application name, such as `open chrome`, and new-tab requests are left for the model instead.
+1. **Installed applications** are matched by exact normalized name against Windows AppsFolder. A duplicate name is rejected.
+2. **Dictation requests**, such as `type in hello world`, are parsed directly and preserve the requested text.
+3. **Website requests**, such as `go to disney plus dot com`, `visit wikipedia.org`, or `open example.com`. Python extracts and validates the domain; Qwen does not choose it.
+4. **Page-item requests**, such as `click up` or `open avengers`. Python extracts a target label for a link or button on the active Chrome page. Website parsing takes precedence. An exact configured application name, such as `open chrome`, and new-tab requests are left for the model instead.
 
 Website requests accept domains, not paths, searches, ports, or arbitrary URL schemes. If spoken words inside a domain label were joined, Jarvis asks you to confirm the resulting domain. If an unclear command appears to contain a domain, Jarvis may ask for the domain again and requires confirmation for the recovered address.
 
@@ -64,7 +68,7 @@ Page-item parsing is deliberately narrow: `play movie up` is not a supported pag
 
 ## 5. How Qwen classifies other commands
 
-If neither direct parser handles the request, Jarvis sends Qwen a small, purpose-built conversation through Ollama's local `/api/chat` endpoint. The system instruction tells it to return one JSON object, choose from a fixed action list, use configured application names, and not invent dictated text.
+If direct matching and parsing do not handle the request, Jarvis sends Qwen a small, purpose-built conversation through Ollama's local `/api/chat` endpoint. The system instruction tells it to return one JSON object, choose from a fixed action list, use configured application names, and not invent dictated text.
 
 The request includes:
 
@@ -106,7 +110,7 @@ The classifier does **not** automatically receive a screenshot, page contents, o
 
 ## 6. Validating the interpretation
 
-Jarvis does not trust the model's JSON merely because it was generated. `parse_intent` checks that the response is an object containing only allowed fields, that the action is supported, and that its fields are valid. A launch must name a configured app; dictation must have nonempty text within the allowed length.
+Jarvis does not trust the model's JSON merely because it was generated. `parse_intent` checks that the response is an object containing only allowed fields, that the action is supported, and that its fields are valid. Model-proposed launches must name a configured alias; directly matched launches use a Windows AppsFolder item. Dictation must have nonempty text within the allowed length.
 
 `verify_transcript` then checks the proposed action against the original text. For example, a launch needs a recognized action word and the configured app name; a new-tab request needs both `new` and `tab`; and dictation needs a typing word plus the proposed text. Certain detectable negations and cancellation words are rejected. Direct website and page-item intents are also checked against the transcript.
 
@@ -118,7 +122,7 @@ Once an intent passes validation, the assistant loop dispatches it to predefined
 
 ### Launching an application
 
-For `{"action": "launch", "app": "chrome"}`, Jarvis looks up the configured path, checks that the file exists and ends in `.exe`, and starts that executable. Only configured apps can be launched.
+Jarvis matches exact spoken names against the Windows AppsFolder and invokes the matching shell item, including Store applications. Duplicate names are not guessed. Configured aliases such as `chrome` instead use the configured `.exe` path.
 
 ### Opening a Chrome tab or website
 
@@ -146,17 +150,15 @@ A link is activated without further confirmation after any necessary choice. A b
 
 In text mode the Chrome page must be captured before the panel takes focus. If capture fails, close the panel, select Chrome and the intended tab, then reopen the panel. Sites with inaccessible or custom controls may not work. Visibility metadata does not guarantee that an element is unobscured. See [jarvis/browser.py](jarvis/browser.py) and the `page_click` branch in [jarvis/app.py](jarvis/app.py).
 
-### Typing into an approved field
+### Typing into a focused field
 
 Dictation has additional checks:
 
-1. Jarvis identifies the focused Windows accessibility control and rejects password and read-only fields.
-2. It checks that the executable and exact accessible field label are approved in settings, then remembers the window and field identity.
-3. It reads back the text and asks for confirmation.
-4. Immediately before typing, it checks that the same approved field and window are still focused.
-5. It sends Unicode keyboard input through Windows.
+1. Jarvis identifies the focused control and requires an enabled, writable Windows accessibility Value or Text pattern.
+2. It remembers the window and field identity. Password and unlabeled fields are allowed.
+3. Without confirmation, it rechecks the focused field and window, then sends Unicode keyboard input through Windows.
 
-In text mode, select the target field before opening the panel. After confirmation, select that same field again and press Ctrl+Alt+Space; Jarvis rechecks it before typing. The report means input was sent, not necessarily accepted by the application.
+In text mode, select the target field before opening the panel. Jarvis hides the panel and attempts to restore the original window; it refuses to type if focus changed. The report means input was sent, not necessarily accepted by the application.
 
 ## 8. Responses, phases, and cancellation
 
@@ -170,17 +172,17 @@ See [jarvis/voice.py](jarvis/voice.py), [jarvis/ui.py](jarvis/ui.py), and [jarvi
 
 Ollama is started as an app-owned process bound to a loopback address, with cloud features disabled. Jarvis checks that the configured model is available and closes its owned server when the session or text command ends. Other local processes may still be able to access the loopback service. See [jarvis/server.py](jarvis/server.py).
 
-Recognized and typed requests, domain-recovery replies, and assistant responses are appended to `history.log` beside the executable or in the source directory. Responses can include page labels and numbered choices. Wake phrases, page-choice replies, and confirmation answers are not normally recorded. The log persists until deleted and may contain sensitive text.
+Recognized and typed requests, domain-recovery replies, and assistant responses are appended to `history.log` beside the executable or in the source directory. Dictation text is omitted from new history entries and password-field commands are hidden in status output. Older logs may still contain dictated text. Responses can include page labels and numbered choices. Wake phrases, page-choice replies, and confirmation answers are not normally recorded. The log persists until deleted and may contain sensitive text.
 
 Audio is not intentionally saved, but local processing is not a complete security boundary. Other software on the computer has its own access and privacy behavior, and opening websites creates external network requests.
 
 ## Current limitations
 
 - Jarvis is a constrained command assistant, not a general computer-using agent. It does not reason over screenshots or navigate arbitrary applications.
-- It cannot run arbitrary terminal commands and only launches configured executables.
+- It cannot run arbitrary terminal commands. App discovery requires an entry in Windows AppsFolder or a configured alias.
 - Chrome page actions require exposed, named accessible links or buttons. They do not automatically carry out multi-step tasks such as choosing a movie and then pressing Play.
 - Each command is classified independently; the history log is not conversational memory.
 - Voice recognition errors happen before the model or direct parser sees the command.
-- Confirmations and accessibility checks reduce risk but are not foolproof. Do not leave voice listening unattended or use it for secrets.
+- Dictation has no confirmation and includes password fields. Do not leave voice listening unattended; speaking secrets can expose them to people or other software.
 
-In short: **Vosk hears, direct parsers or Qwen interpret, Python verifies and acts, and Kokoro speaks.**
+In short: **Vosk and faster-whisper hear, direct parsers or Qwen interpret, Python verifies and acts, and Kokoro speaks.**

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from jarvis.app import load_config, save_config, validate_config
 from jarvis.audio import resolve_microphone
+from jarvis.hotkeys import parse_listening_shortcut
 
 
 class SettingsTests(unittest.TestCase):
@@ -43,6 +44,13 @@ class SettingsTests(unittest.TestCase):
         for voice in ("unknown", None, []):
             with self.subTest(voice=voice), self.assertRaises(ValueError):
                 validate_config(dict(self.config, voice=voice))
+
+    def test_listening_shortcuts_are_validated(self):
+        self.assertEqual(parse_listening_shortcut("Ctrl+I"), (0x4002, 0x49))
+        self.assertEqual(parse_listening_shortcut("Alt+Shift+F12"), (0x4005, 0x7B))
+        for shortcut in ("", "I", "Ctrl+Alt+Space", "Ctrl+I, Ctrl+J", "Meta+I", "Ctrl+Left", None):
+            with self.subTest(shortcut=shortcut), self.assertRaises(ValueError):
+                validate_config(dict(self.config, listening_shortcut=shortcut))
 
     @patch("jarvis.audio.sd.check_input_settings")
     @patch("jarvis.audio.microphones")

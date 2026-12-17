@@ -16,6 +16,28 @@ def normalized(text):
     return " ".join(re.findall(r"\w+", text.lower()))
 
 
+def dictation_request(transcript):
+    match = re.fullmatch(r"\s*(?:please\s+)?(?:type|write|dictate)(?:\s+in)?\s+(.+?)\s*",
+                         transcript, re.IGNORECASE | re.DOTALL)
+    if not match:
+        return None
+    text = match.group(1).strip()
+    if len(text) > 500:
+        raise ValueError("Dictation must be 500 characters or fewer.")
+    return text
+
+
+def application_request(transcript):
+    match = re.fullmatch(r"\s*(?:please\s+)?(?:open|launch|start|run)\s+(.+?)\s*",
+                         transcript, re.IGNORECASE)
+    if not match:
+        return None
+    name = match.group(1).strip()
+    if "." in name or re.search(r"\bdot\b", name, re.IGNORECASE):
+        return None
+    return name
+
+
 def website_request(transcript):
     match = re.fullmatch(r"\s*(?:please\s+)?(?:go to|navigate to|visit|open)\s+(.+?)\s*",
                          transcript.lower())
@@ -65,6 +87,10 @@ def page_request(transcript, app_names):
 
 def verify_transcript(intent, transcript):
     heard = " " + normalized(transcript) + " "
+    if intent.action == "dictate":
+        if dictation_request(transcript) != intent.text:
+            raise ValueError("The dictated text was not clearly heard; please repeat the request.")
+        return
     if any(phrase in heard for phrase in (" dont ", " don t ", " do not ", " never ", " cancel ", " stop ")):
         raise ValueError("The request may be cancelled or negated; please repeat it.")
     if intent.action == "launch" and not any(word in heard for word in (" open ", " launch ", " start ", " run ")):
@@ -78,10 +104,6 @@ def verify_transcript(intent, transcript):
         or not any(word in heard for word in (" open ", " launch ", " start "))
     ):
         raise ValueError("The request to open Chrome and a tab was not clearly heard.")
-    if intent.action == "dictate" and not any(word in heard for word in (" type ", " write ", " dictate ")):
-        raise ValueError("No dictation action was clearly heard.")
-    if intent.action == "dictate" and " " + normalized(intent.text) + " " not in heard:
-        raise ValueError("The dictated text was not clearly heard; please repeat the request.")
     if intent.action == "navigate":
         website = website_request(transcript)
         if website is None or website[0] != intent.text:
@@ -108,6 +130,9 @@ def parse_intent(value, app_names):
 
 
 def interpret(transcript, app_names, model, port):
+    text = dictation_request(transcript)
+    if text is not None:
+        return Intent("dictate", text=text)
     website = website_request(transcript)
     if website is not None:
         return Intent("navigate", text=website[0])

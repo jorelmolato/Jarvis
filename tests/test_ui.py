@@ -1,9 +1,14 @@
 import copy
+import ctypes
 import json
+import threading
 import unittest
-from unittest.mock import patch
+from ctypes import wintypes
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QObject, QRect, Qt, Signal
+from PySide6.QtGui import QKeySequence
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from jarvis.app import ROOT
@@ -28,6 +33,9 @@ class DesktopTests(unittest.TestCase):
         cls.application.setQuitOnLastWindowClosed(False)
 
     def setUp(self):
+        self.register = patch("jarvis.ui.user32.RegisterHotKey", return_value=True).start()
+        self.unregister = patch("jarvis.ui.user32.UnregisterHotKey", return_value=True).start()
+        self.addCleanup(patch.stopall)
         with (ROOT / "config.example.json").open(encoding="utf-8") as file:
             config = json.load(file)
         path = ROOT / config["speech_model"]
@@ -48,6 +56,33 @@ class DesktopTests(unittest.TestCase):
             stop.assert_not_called()
         self.window.show_window()
         self.assertTrue(self.window.isVisible())
+
+    def test_tray_exit_hides_windows_while_workers_stop(self):
+        self.window.tray_available = True
+        self.window.show()
+        self.window.command_panel.show()
+        self.window._set_running(True)
+        worker = Mock()
+        worker.is_alive.return_value = True
+        self.window.assistant.worker = worker
+        self.window.assistant.events.put(("phase", "command"))
+        self.window.text_commands.events.put(("text_prompt", ""))
+        with patch.object(self.window.application, "quit") as quit_app:
+            exit_action = next(action for action in self.window.tray.contextMenu().actions()
+                               if action.text() == "Exit")
+            exit_action.trigger()
+            self.assertFalse(self.window.isVisible())
+            self.assertFalse(self.window.command_panel.isVisible())
+            self.assertTrue(self.window.assistant.stop_event.is_set())
+            self.window.show_window()
+            self.window.poll()
+            self.assertFalse(self.window.isVisible())
+            self.assertFalse(self.window.command_panel.isVisible())
+            self.assertEqual(self.window.overlays.phase, "idle")
+            quit_app.assert_not_called()
+            worker.is_alive.return_value = False
+            self.window.poll()
+            quit_app.assert_called_once()
 
     def test_overlay_tracks_multiple_screens_and_respects_disabled_setting(self):
         overlays = self.window.overlays
@@ -96,6 +131,114 @@ class DesktopTests(unittest.TestCase):
         self.window.poll()
         self.assertEqual(self.window.heard.text(), "Last heard: go to disney plus dot com")
 
+    def test_listening_shortcut_starts_or_requests_a_command(self):
+        with patch.object(self.window, "start_listening") as start, \
+             patch.object(self.window.assistant, "request_command", return_value=True) as request, \
+             patch.object(self.window, "show_error") as error:
+            self.window.shortcut_command()
+            start.assert_called_once_with(shortcut=True)
+            self.window._set_running(True)
+            self.window.shortcut_command()
+            request.assert_called_once()
+            request.return_value = False
+            self.window.shortcut_command()
+            error.assert_called_once()
+            error.reset_mock()
+            self.window.stopping = True
+            self.window.shortcut_command()
+            error.assert_called_once()
+            self.window._set_running(False)
+
+    def test_shortcut_field_captures_keystrokes_and_native_event_dispatches(self):
+        self.window.listening_shortcut.setFocus()
+        QTest.keyClick(self.window.listening_shortcut, Qt.Key.Key_F9, Qt.KeyboardModifier.AltModifier)
+        self.assertEqual(self.window.listening_shortcut.keySequence().toString(
+            QKeySequence.SequenceFormat.PortableText), "Alt+F9")
+        message = wintypes.MSG()
+        message.message = 0x0312
+        message.wParam = self.window.hotkey_filter.listening_id
+        with patch.object(self.window, "start_listening") as start:
+            handled = self.window.hotkey_filter.nativeEventFilter(
+                b"windows_generic_MSG", ctypes.addressof(message))
+        self.assertEqual(handled, (True, 0))
+        start.assert_called_once_with(shortcut=True)
+
+    def test_shortcut_opens_command_glow_and_processes_speech_without_wake(self):
+        ready = threading.Event()
+        finish = threading.Event()
+
+        class FakeSpeech:
+            def __init__(self, path, wake_phrase, stop, device=None, *, whisper_path):
+                self.stop = stop
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def listen(self, *, wake=False, trigger=None, timeout=None, on_ready=None):
+                if wake:
+                    if not trigger.wait(2):
+                        raise RuntimeError("Shortcut was not received.")
+                    return None
+                on_ready()
+                ready.set()
+                finish.wait(2)
+                return "stop listening"
+
+        message = wintypes.MSG()
+        message.message = 0x0312
+        message.wParam = self.window.hotkey_filter.listening_id
+        try:
+            with patch("jarvis.ui.save_config"), patch("jarvis.app.Voice"), \
+                 patch("jarvis.app.LocalServer"), patch("jarvis.app.resolve_microphone"), \
+                 patch("jarvis.app.Speech", FakeSpeech), patch.object(self.window.assistant, "record"):
+                self.window.hotkey_filter.nativeEventFilter(b"windows_generic_MSG", ctypes.addressof(message))
+                self.assertTrue(ready.wait(2))
+                self.window.poll()
+                self.assertEqual(self.window.overlays.phase, "command")
+                self.assertTrue(all(window.isVisible() for window in self.window.overlays.windows.values()))
+                finish.set()
+                self.window.assistant.worker.join(2)
+                self.assertFalse(self.window.assistant.worker.is_alive())
+                self.window.poll()
+                self.assertEqual(self.window.heard.text(), "Last heard: stop listening")
+                self.assertEqual(self.window.overlays.phase, "idle")
+        finally:
+            finish.set()
+
+    def test_saving_shortcut_replaces_registration_only_after_success(self):
+        self.window.listening_shortcut.setKeySequence(QKeySequence("Alt+F9"))
+        with patch("jarvis.ui.save_config") as save:
+            self.assertTrue(self.window.save_settings())
+        self.assertEqual(save.call_args.args[0]["listening_shortcut"], "Alt+F9")
+        self.register.assert_any_call(int(self.window.winId()), 0x4A54, 0x4001, 0x78)
+        self.unregister.assert_any_call(int(self.window.winId()), 0x4A53)
+        self.assertEqual(self.window.hotkey_filter.listening_id, 0x4A54)
+
+    def test_shortcut_conflict_and_save_failure_keep_old_registration(self):
+        self.window.listening_shortcut.setKeySequence(QKeySequence("Alt+F9"))
+        self.register.return_value = False
+        with patch("jarvis.ui.QMessageBox.warning"), patch("jarvis.ui.save_config") as save:
+            self.assertFalse(self.window.save_settings())
+            save.assert_not_called()
+        self.assertEqual(self.window.hotkey_filter.listening_id, 0x4A53)
+        self.unregister.assert_not_called()
+        self.register.return_value = True
+        with patch("jarvis.ui.QMessageBox.warning"), \
+             patch("jarvis.ui.save_config", side_effect=OSError("read-only")):
+            self.assertFalse(self.window.save_settings())
+        self.unregister.assert_called_once_with(int(self.window.winId()), 0x4A54)
+        self.assertEqual(self.window.hotkey_filter.listening_id, 0x4A53)
+
+    def test_missing_shortcut_registration_does_not_block_manual_listening(self):
+        self.window.hotkey_filter.listening_id = None
+        with patch("jarvis.ui.save_config"), patch.object(self.window.assistant, "start", return_value=True):
+            self.window.start_listening()
+        self.assertTrue(self.window.active)
+        self.window._set_running(False)
+
     def test_text_confirmation_shows_buttons_and_preserves_question(self):
         events = self.window.text_commands.events
         events.put(("phase", "confirmation"))
@@ -109,15 +252,20 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(self.window.command_panel.input.isEnabled())
         self.window.cancel_text()
 
-    def test_refocus_waits_for_shortcut_keys_to_be_released(self):
-        self.window.text_refocus = True
-        with patch("jarvis.ui.user32.GetAsyncKeyState", return_value=-32768), \
-             patch("jarvis.ui.QTimer.singleShot") as schedule:
-            self.window.finish_refocus()
-        self.assertFalse(self.window.text_commands.refocus_event.is_set())
-        schedule.assert_called_once()
-        with patch("jarvis.ui.user32.GetAsyncKeyState", return_value=0):
-            self.window.finish_refocus()
+    def test_text_dictation_restores_target_only_when_panel_has_focus(self):
+        panel = int(self.window.command_panel.winId())
+        with patch("jarvis.ui.user32.GetForegroundWindow", return_value=panel), \
+             patch("jarvis.ui.user32.SetForegroundWindow") as restore:
+            self.window.text_commands.events.put(("text_refocus", 123))
+            self.window.poll_text()
+        restore.assert_called_once_with(123)
+        self.assertTrue(self.window.text_commands.refocus_event.is_set())
+        self.window.text_commands.refocus_event.clear()
+        with patch("jarvis.ui.user32.GetForegroundWindow", return_value=456), \
+             patch("jarvis.ui.user32.SetForegroundWindow") as restore:
+            self.window.text_commands.events.put(("text_refocus", 123))
+            self.window.poll_text()
+        restore.assert_not_called()
         self.assertTrue(self.window.text_commands.refocus_event.is_set())
 
 

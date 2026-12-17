@@ -8,10 +8,10 @@ import comtypes
 import sounddevice as sd
 import uiautomation as auto
 from PySide6.QtCore import QAbstractNativeEventFilter, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
+    QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
     QSlider, QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from .app import Assistant, ROOT, load_config, save_config
 from .audio import microphones
 from .browser import capture_page
+from .hotkeys import DEFAULT_LISTENING_SHORTCUT, parse_listening_shortcut
 from .overlay import Overlays
 from .text_commands import TextCommands
 from .voice import DEFAULT_VOICE, VOICES
@@ -57,8 +58,9 @@ user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wi
 user32.RegisterHotKey.restype = wintypes.BOOL
 user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.UnregisterHotKey.restype = wintypes.BOOL
-user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
-user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.SetForegroundWindow.restype = wintypes.BOOL
 
 
 def icon(active):
@@ -76,15 +78,20 @@ def icon(active):
 
 
 class HotkeyFilter(QAbstractNativeEventFilter):
-    def __init__(self, callback):
+    def __init__(self, callback, listening_callback):
         super().__init__()
         self.callback = callback
+        self.listening_callback = listening_callback
+        self.listening_id = None
 
     def nativeEventFilter(self, event_type, message):
         if event_type in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
             msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
             if msg.message == 0x0312 and msg.wParam == 0x4A52:
                 self.callback()
+                return True, 0
+            if msg.message == 0x0312 and msg.wParam == self.listening_id:
+                self.listening_callback()
                 return True, 0
         return False, 0
 
@@ -131,14 +138,14 @@ class MainWindow(QMainWindow):
         self.speech_path = speech_path
         self.assistant = Assistant()
         self.text_commands = TextCommands()
-        self.text_target = (None, "Select an approved field before opening the command panel.")
+        self.text_target = (None, "Select an editable field before opening the command panel.")
         self.text_page = (None, "Select the configured Chrome window before opening the command panel.")
         self.text_prompt = False
-        self.text_refocus = False
         self.text_confirmation = False
         self.overlays = Overlays(application)
         self.quitting = False
         self.active = False
+        self.stopping = False
         self.error_message = ""
         self.setWindowTitle("Jarvis")
         self.resize(800, 700)
@@ -152,12 +159,17 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.poll)
         self.timer.start(100)
         self._set_running(False)
-        self.hotkey_filter = HotkeyFilter(self.open_command_panel)
+        self.hotkey_filter = HotkeyFilter(self.open_command_panel, self.shortcut_command)
         self.application.installNativeEventFilter(self.hotkey_filter)
         self.hotkey_registered = bool(user32.RegisterHotKey(
             int(self.winId()), 0x4A52, 0x0001 | 0x0002 | 0x4000, 0x20))
         if not self.hotkey_registered:
             self.status.setText("Ctrl+Alt+Space is unavailable. Use the tray or Text command button.")
+        modifiers, key = parse_listening_shortcut(config.get("listening_shortcut", DEFAULT_LISTENING_SHORTCUT))
+        if user32.RegisterHotKey(int(self.winId()), 0x4A53, modifiers, key):
+            self.hotkey_filter.listening_id = 0x4A53
+        else:
+            self.show_error("The listening shortcut is unavailable. Choose another in settings.")
         if config.get("start_listening", False):
             QTimer.singleShot(0, self.start_listening)
 
@@ -196,7 +208,6 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.tabs, 1)
         self.tabs.addTab(self._general_tab(), "General")
         self.tabs.addTab(self._apps_tab(), "Applications")
-        self.tabs.addTab(self._fields_tab(), "Dictation")
         bottom = QHBoxLayout()
         self.save_button = QPushButton("Save settings")
         self.save_button.setObjectName("primary")
@@ -221,6 +232,9 @@ class MainWindow(QMainWindow):
         form.addRow("Microphone", mic_row)
         self.wake = QLineEdit()
         form.addRow("Wake phrase", self.wake)
+        self.listening_shortcut = QKeySequenceEdit()
+        self.listening_shortcut.setMaximumSequenceLength(1)
+        form.addRow("Listening shortcut", self.listening_shortcut)
         self.voice_combo = QComboBox()
         for voice, (label, _) in VOICES.items():
             self.voice_combo.addItem(label, voice)
@@ -238,7 +252,11 @@ class MainWindow(QMainWindow):
         self.start_check = QCheckBox("Start listening when Jarvis opens")
         layout.addWidget(self.overlay_check)
         layout.addWidget(self.start_check)
-        hint = QLabel("The microphone remains off until listening starts. "
+        hint = QLabel("The global listening shortcut starts a command without the wake phrase. "
+                      "Wait for the blue glow before speaking. "
+                      "Use Ctrl, Alt, or Shift with a letter, number, Space, or function key. "
+                      "Dictation types immediately into the selected field, including password fields. "
+                      "The microphone remains off until listening starts. "
                       "Settings can be changed while listening is stopped.")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
@@ -257,7 +275,8 @@ class MainWindow(QMainWindow):
     def _apps_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        hint = QLabel("Only explicitly configured executables can be launched by voice.")
+        hint = QLabel("Installed Start menu apps are discovered automatically. "
+                      "Optional aliases below are also used for Chrome navigation.")
         hint.setWordWrap(True)
         hint.setObjectName("hint")
         layout.addWidget(hint)
@@ -268,27 +287,6 @@ class MainWindow(QMainWindow):
         add.clicked.connect(self.add_app)
         remove = QPushButton("Remove selected")
         remove.clicked.connect(lambda: self.remove_row(self.apps_table))
-        controls.addWidget(add)
-        controls.addWidget(remove)
-        controls.addStretch()
-        layout.addLayout(controls)
-        return tab
-
-    def _fields_tab(self):
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        hint = QLabel("Dictation requires confirmation and is limited to the approved application "
-                      "and exact accessibility label. Do not approve sensitive fields.")
-        hint.setWordWrap(True)
-        hint.setObjectName("hint")
-        layout.addWidget(hint)
-        self.fields_table = self._table(["Configured app name", "Exact accessible field label"])
-        layout.addWidget(self.fields_table)
-        controls = QHBoxLayout()
-        add = QPushButton("Add field")
-        add.clicked.connect(lambda: self.add_row(self.fields_table, ("", "")))
-        remove = QPushButton("Remove selected")
-        remove.clicked.connect(lambda: self.remove_row(self.fields_table))
         controls.addWidget(add)
         controls.addWidget(remove)
         controls.addStretch()
@@ -323,6 +321,9 @@ class MainWindow(QMainWindow):
 
     def _populate(self):
         self.wake.setText(self.config["wake_phrase"])
+        self.listening_shortcut.setKeySequence(QKeySequence.fromString(
+            self.config.get("listening_shortcut", DEFAULT_LISTENING_SHORTCUT),
+            QKeySequence.SequenceFormat.PortableText))
         self.voice_combo.setCurrentIndex(self.voice_combo.findData(self.config.get("voice", DEFAULT_VOICE)))
         self.volume.setValue(self.config.get("voice_volume", 100))
         self.overlay_check.setChecked(self.config.get("overlay_enabled", True))
@@ -330,8 +331,6 @@ class MainWindow(QMainWindow):
         self.refresh_microphones()
         for name, path in self.config["apps"].items():
             self.add_row(self.apps_table, (name, path))
-        for field in self.config["dictation_fields"]:
-            self.add_row(self.fields_table, (field["app"], field["label"]))
 
     def refresh_microphones(self):
         selection = self.mic_combo.currentData() if self.mic_combo.count() else self.config.get("microphone")
@@ -394,23 +393,37 @@ class MainWindow(QMainWindow):
         config["voice_volume"] = self.volume.value()
         config["overlay_enabled"] = self.overlay_check.isChecked()
         config["start_listening"] = self.start_check.isChecked()
+        config["listening_shortcut"] = self.listening_shortcut.keySequence().toString(
+            QKeySequence.SequenceFormat.PortableText)
         rows = self.table_values(self.apps_table)
         if len({name for name, _ in rows}) != len(rows):
             QMessageBox.warning(self, "Settings", "Application names must be unique.")
             return False
         config["apps"] = dict(rows)
-        config["dictation_fields"] = [{"app": app, "label": label}
-                                      for app, label in self.table_values(self.fields_table)]
+        new_id = None
         try:
+            modifiers, key = parse_listening_shortcut(config["listening_shortcut"])
+            old_shortcut = self.config.get("listening_shortcut", DEFAULT_LISTENING_SHORTCUT)
+            if parse_listening_shortcut(old_shortcut) != (modifiers, key):
+                new_id = 0x4A54 if self.hotkey_filter.listening_id == 0x4A53 else 0x4A53
+                if not user32.RegisterHotKey(int(self.winId()), new_id, modifiers, key):
+                    new_id = None
+                    raise ValueError("The listening shortcut is unavailable. Choose another shortcut.")
             save_config(config)
         except (OSError, ValueError) as exc:
+            if new_id is not None:
+                user32.UnregisterHotKey(int(self.winId()), new_id)
             QMessageBox.warning(self, "Settings", str(exc))
             return False
+        if new_id is not None:
+            if self.hotkey_filter.listening_id is not None:
+                user32.UnregisterHotKey(int(self.winId()), self.hotkey_filter.listening_id)
+            self.hotkey_filter.listening_id = new_id
         self.config = config
         self.status.setText("Settings saved. Microphone is off.")
         return True
 
-    def start_listening(self):
+    def start_listening(self, *, shortcut=False):
         if self.text_commands.worker and self.text_commands.worker.is_alive():
             self.show_error("Finish or cancel the text command before starting listening.")
             return
@@ -418,21 +431,36 @@ class MainWindow(QMainWindow):
             return
         self.error_message = ""
         try:
-            if self.assistant.start(copy.deepcopy(self.config), self.speech_path):
+            if self.assistant.start(copy.deepcopy(self.config), self.speech_path, shortcut=shortcut):
                 self._set_running(True)
+            else:
+                self.show_error("Wait for listening to finish stopping.")
         except (OSError, ValueError, RuntimeError) as exc:
             self.show_error(str(exc))
 
     def stop_listening(self):
-        if self.active:
+        if self.active and not self.stopping:
+            self.stopping = True
             self.assistant.stop()
             self.stop_button.setEnabled(False)
             self.tray_stop.setEnabled(False)
             self.overlays.set_state("idle", False)
             self.status.setText("Stopping; waiting for the current operation...")
 
+    def shortcut_command(self):
+        if self.quitting:
+            return
+        if self.stopping:
+            self.show_error("Wait for listening to finish stopping.")
+        elif self.active:
+            if not self.assistant.request_command():
+                self.show_error("Wait for the current command to finish before using the listening shortcut.")
+        else:
+            self.start_listening(shortcut=True)
+
     def _set_running(self, active):
         self.active = active
+        self.stopping = False
         self.tabs.setEnabled(not active)
         self.save_button.setEnabled(not active)
         self.start_button.setEnabled(not active)
@@ -451,13 +479,15 @@ class MainWindow(QMainWindow):
                 elif kind == "heard":
                     self.heard.setText(f"Last heard: {value}")
                 elif kind == "phase":
-                    self.overlays.set_state(value, self.config.get("overlay_enabled", True))
+                    if not self.quitting:
+                        self.overlays.set_state(value, self.config.get("overlay_enabled", True))
                 elif kind == "error":
                     self.error_message = value
                     self.show_error(value)
                 elif kind == "done":
                     self.overlays.set_state("idle", False)
-                    self._set_running(False)
+                    if not self.quitting:
+                        self._set_running(False)
                     self.status.setText(f"Stopped: {self.error_message}" if self.error_message
                                         else "Stopped. Microphone is off.")
         except queue.Empty:
@@ -478,6 +508,8 @@ class MainWindow(QMainWindow):
             self.tray.showMessage("Jarvis", message, QSystemTrayIcon.MessageIcon.Warning, 10000)
 
     def show_window(self):
+        if self.quitting:
+            return
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -485,18 +517,12 @@ class MainWindow(QMainWindow):
     def open_command_panel(self):
         if self.quitting:
             return
-        if self.text_refocus:
-            if not self.hotkey_registered:
-                self.status.setText("Ctrl+Alt+Space is unavailable; cancel this dictation and free the shortcut.")
-                return
-            self.finish_refocus()
-            return
         if not self.command_panel.isVisible() and not (
             self.text_commands.worker and self.text_commands.worker.is_alive()
         ):
             try:
                 with auto.UIAutomationInitializerInThread():
-                    target = focused_target(self.config["dictation_fields"], self.config["apps"])
+                    target = focused_target()
                 self.text_target = (target, "")
             except (RuntimeError, comtypes.COMError) as exc:
                 self.text_target = (None, str(exc) or "Windows could not inspect the selected field.")
@@ -511,15 +537,6 @@ class MainWindow(QMainWindow):
         self.command_panel.raise_()
         self.command_panel.activateWindow()
         self.command_panel.input.setFocus()
-
-    def finish_refocus(self):
-        if not self.text_refocus or self.quitting:
-            return
-        if any(user32.GetAsyncKeyState(key) & 0x8000 for key in (0x11, 0x12, 0x20)):
-            QTimer.singleShot(50, self.finish_refocus)
-            return
-        self.text_refocus = False
-        self.text_commands.refocus_event.set()
 
     def submit_text(self):
         text = self.command_panel.input.text().strip()
@@ -554,7 +571,6 @@ class MainWindow(QMainWindow):
 
     def cancel_text(self):
         self.text_prompt = False
-        self.text_refocus = False
         self.text_commands.stop()
         self.command_panel.hide()
 
@@ -562,6 +578,10 @@ class MainWindow(QMainWindow):
         try:
             while True:
                 kind, value = self.text_commands.events.get_nowait()
+                if self.quitting:
+                    if kind == "text_error":
+                        self.show_error(value)
+                    continue
                 if kind in ("text_status", "text_response", "text_error"):
                     if kind != "text_status" or value.startswith(("Starting local AI", "Heard:")):
                         self.command_panel.message.setText(value.replace("Say confirm or cancel.",
@@ -582,15 +602,14 @@ class MainWindow(QMainWindow):
                     if not is_confirmation:
                         self.command_panel.input.setFocus()
                 elif kind == "text_refocus":
-                    self.text_refocus = True
+                    foreground = user32.GetForegroundWindow()
+                    panel = int(self.command_panel.winId())
                     self.command_panel.hide()
-                    self.status.setText("Select the original field, then press Ctrl+Alt+Space.")
-                    if self.tray_available:
-                        self.tray.showMessage("Jarvis", "Select the original field, then press Ctrl+Alt+Space.",
-                                              QSystemTrayIcon.MessageIcon.Information, 10000)
+                    if foreground == panel:
+                        user32.SetForegroundWindow(value)
+                    self.text_commands.refocus_event.set()
                 elif kind == "text_done":
                     self.text_prompt = False
-                    self.text_refocus = False
                     self.command_panel.input.setEnabled(True)
                     self.command_panel.send.setEnabled(True)
                     self.command_panel.confirm.hide()
@@ -619,15 +638,20 @@ class MainWindow(QMainWindow):
     def exit_app(self):
         if not self.quitting:
             self.quitting = True
+            self.hide()
             self.text_commands.stop()
             self.command_panel.hide()
             if self.hotkey_registered:
                 user32.UnregisterHotKey(int(self.winId()), 0x4A52)
                 self.hotkey_registered = False
+            if self.hotkey_filter.listening_id is not None:
+                user32.UnregisterHotKey(int(self.winId()), self.hotkey_filter.listening_id)
+                self.hotkey_filter.listening_id = None
             self.application.removeNativeEventFilter(self.hotkey_filter)
             self.setEnabled(False)
             self.stop_listening()
             self.overlays.set_state("idle", False)
+            self.tray.setToolTip("Jarvis - exiting...")
 
 
 def main():

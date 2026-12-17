@@ -64,7 +64,7 @@ class TextCommands:
             self.events.put(("text_response", message))
 
         def refocus():
-            self.events.put(("text_refocus", ""))
+            self.events.put(("text_refocus", target_snapshot[0].window))
             for _ in range(600):
                 if self.assistant.stop_event.is_set():
                     return False

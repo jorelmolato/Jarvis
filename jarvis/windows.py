@@ -4,10 +4,14 @@ import re
 import subprocess
 import time
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+import comtypes
+import comtypes.client
 import uiautomation as auto
 import psutil
+
+from .intent import normalized
 
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -51,36 +55,60 @@ class INPUT(ctypes.Structure):
 class Target:
     window: int
     runtime_id: tuple
-    label: str
+    label: str = field(compare=False)
+    is_password: bool = False
 
 
-def focused_target(allowed_fields, apps):
+def focused_target():
     window = user32.GetForegroundWindow()
     control = auto.GetFocusedControl()
-    if not window or not control or control.ControlTypeName != "EditControl":
-        raise RuntimeError("Select an accessible text field first.")
-    if control.IsPassword:
-        raise RuntimeError("Dictation into password fields is not allowed.")
-    pattern = control.GetValuePattern()
-    if pattern is None or pattern.IsReadOnly:
-        raise RuntimeError("The selected text field is not editable.")
-    label = control.Name.strip()
-    if not label:
-        raise RuntimeError("The selected field has no accessible label, so I cannot assess its sensitivity.")
-    try:
-        executable = os.path.normcase(os.path.abspath(psutil.Process(control.ProcessId).exe()))
-    except (psutil.Error, OSError) as exc:
-        raise RuntimeError("Cannot identify the selected field's application.") from exc
-    if not any(
-        entry["label"].casefold() == label.casefold()
-        and os.path.normcase(os.path.abspath(apps[entry["app"]])) == executable
-        for entry in allowed_fields
-    ):
-        raise RuntimeError("This application and field are not approved for dictation.")
+    if not window or not control:
+        raise RuntimeError("Click inside an accessible text field in the active window first. "
+                           "In Chrome, enable page accessibility if the field is not detected.")
+    pattern = control.GetPattern(auto.PatternId.ValuePattern)
+    if pattern is not None:
+        editable = not pattern.IsReadOnly
+    else:
+        text_pattern = control.GetPattern(auto.PatternId.TextPattern)
+        editable = (text_pattern is not None
+                    and text_pattern.DocumentRange.GetAttributeValue(auto.TextAttributeId.IsReadOnlyAttribute) is False)
+    if not editable or not control.IsEnabled:
+        raise RuntimeError("The selected field is not accessible and editable.")
+    is_password = bool(control.IsPassword)
+    label = "" if is_password else control.Name.strip()
     runtime_id = tuple(control.GetRuntimeId())
     if not runtime_id:
         raise RuntimeError("Cannot reliably identify the selected field.")
-    return Target(window, runtime_id, label)
+    return Target(window, runtime_id, label or "selected field", is_password)
+
+
+def find_installed_app(name):
+    try:
+        shell = comtypes.client.CreateObject("Shell.Application", dynamic=True)
+        folder = shell.NameSpace("shell:AppsFolder")
+        if folder is None:
+            raise RuntimeError("Windows could not open the installed applications list.")
+        items = folder.Items()
+        matches = {}
+        for index in range(items.Count):
+            item = items.Item(index)
+            if normalized(item.Name) == normalized(name):
+                identity = item.Path
+                if not isinstance(identity, str) or not identity:
+                    raise RuntimeError(f"Windows could not identify the installed app {name}.")
+                matches[identity.casefold()] = item
+        if len(matches) > 1:
+            raise RuntimeError(f"More than one installed app is named {name}; use a more specific name.")
+        return next(iter(matches.values()), None)
+    except comtypes.COMError as exc:
+        raise RuntimeError("Windows could not inspect installed applications.") from exc
+
+
+def launch_installed_app(item):
+    try:
+        item.InvokeVerb("open")
+    except comtypes.COMError as exc:
+        raise RuntimeError("Windows could not open the selected application.") from exc
 
 
 def launch(path):
@@ -169,8 +197,8 @@ def new_chrome_tab(chrome_path, stop, open_if_missing=False):
     return True
 
 
-def dictate(target, text, stop, allowed_fields, apps):
-    current = focused_target(allowed_fields, apps)
+def dictate(target, text, stop):
+    current = focused_target()
     if current != target:
         raise RuntimeError("The selected field or foreground window changed; no text was entered.")
     if not user32.IsWindow(target.window):

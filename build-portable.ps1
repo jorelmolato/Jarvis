@@ -16,6 +16,8 @@ if (Test-Path -LiteralPath $output) {
     throw "Output already exists: $output. Move or remove that specific folder before rebuilding."
 }
 foreach ($required in @('runtime\ollama\ollama.exe', 'models\vosk-model-small-en-us-0.15',
+                         'models\faster-whisper-small.en\model.bin', 'models\faster-whisper-small.en\config.json',
+                         'models\faster-whisper-small.en\tokenizer.json', 'models\faster-whisper-small.en\vocabulary.txt',
                          'models\kokoro\kokoro-v1.0.onnx', 'models\kokoro\voices-v1.0.bin',
                          'models\ollama\manifests\registry.ollama.ai\library\qwen2.5\3b')) {
     if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $required))) {
@@ -39,12 +41,13 @@ foreach ($digest in $digests) {
 
 & $python -m PyInstaller --noconfirm --windowed --name $Name --distpath dist --workpath build\work `
     --specpath build --collect-all vosk --collect-all kokoro_onnx --collect-all espeakng_loader `
-    --collect-all phonemizer jarvis_entry.py
+    --collect-all phonemizer --collect-all faster_whisper --collect-all ctranslate2 jarvis_entry.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with exit code $LASTEXITCODE." }
 
 New-Item -ItemType Directory -Path (Join-Path $output 'models') | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $output 'runtime') | Out-Null
 Copy-Item -LiteralPath 'models\vosk-model-small-en-us-0.15' -Destination (Join-Path $output 'models') -Recurse
+Copy-Item -LiteralPath 'models\faster-whisper-small.en' -Destination (Join-Path $output 'models') -Recurse
 Copy-Item -LiteralPath 'models\kokoro' -Destination (Join-Path $output 'models') -Recurse
 $modelDir = Join-Path $output 'models\ollama'
 $manifestDir = Join-Path $modelDir 'manifests\registry.ollama.ai\library\qwen2.5'

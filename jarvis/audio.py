@@ -3,7 +3,9 @@ import queue
 import threading
 import time
 
+import numpy as np
 import sounddevice as sd
+from faster_whisper import WhisperModel
 from vosk import KaldiRecognizer, Model, SetLogLevel
 
 
@@ -34,9 +36,13 @@ def resolve_microphone(selection):
 
 
 class Speech:
-    def __init__(self, path, wake_phrase, stop, device=None):
+    def __init__(self, path, wake_phrase, stop, device=None, *, whisper_path):
         SetLogLevel(-1)
         self.model = Model(str(path))
+        if not whisper_path.is_dir():
+            raise RuntimeError(f"Command speech model not found: {whisper_path}. See the setup instructions.")
+        self.command_model = WhisperModel(str(whisper_path), device="cpu", compute_type="int8",
+                                          local_files_only=True)
         self.wake_phrase = wake_phrase.lower().strip()
         self.stop = stop
         self.device = device
@@ -80,30 +86,60 @@ class Speech:
             except queue.Empty:
                 return
 
-    def listen(self, *, wake=False, timeout=None):
+    def transcribe(self, chunks):
+        if not chunks or self.stop.is_set():
+            return ""
+        audio = np.frombuffer(b"".join(chunks), dtype="<i2").astype(np.float32) / 32768.0
+        segments, _ = self.command_model.transcribe(
+            audio, language="en", beam_size=5, vad_filter=True, condition_on_previous_text=False)
+        texts = []
+        for segment in segments:
+            if self.stop.is_set():
+                return ""
+            texts.append(segment.text.strip())
+        return " ".join(text for text in texts if text).rstrip(".,?!")
+
+    def listen(self, *, wake=False, timeout=None, trigger=None, on_ready=None):
         grammar = json.dumps([self.wake_phrase, "[unk]"]) if wake else None
         recognizer = (KaldiRecognizer(self.model, 16000, grammar)
                       if grammar else KaldiRecognizer(self.model, 16000))
         deadline = time.monotonic() + timeout if timeout else None
+        chunks = []
         self.clear()
         self.collecting.set()
         try:
+            if on_ready:
+                on_ready()
             while not self.stop.is_set() and (deadline is None or time.monotonic() < deadline):
+                if trigger is not None and trigger.is_set():
+                    return None
                 if self.audio_error:
                     raise RuntimeError(self.audio_error)
                 try:
                     data = self.samples.get(timeout=0.2)
                 except queue.Empty:
                     continue
+                if trigger is not None and trigger.is_set():
+                    return None
+                if not wake:
+                    chunks.append(data)
                 if recognizer.AcceptWaveform(data):
-                    text = json.loads(recognizer.Result()).get("text", "").strip()
                     if wake:
+                        text = json.loads(recognizer.Result()).get("text", "").strip()
                         if text == self.wake_phrase:
                             return text
-                    elif text:
-                        return text
+                    else:
+                        recognizer.Result()
+                        self.collecting.clear()
+                        text = self.transcribe(chunks)
+                        chunks.clear()
+                        if text or self.stop.is_set():
+                            return text
+                        self.clear()
+                        self.collecting.set()
             if not wake and not self.stop.is_set():
-                return json.loads(recognizer.FinalResult()).get("text", "").strip()
+                self.collecting.clear()
+                return self.transcribe(chunks)
             return ""
         finally:
             self.collecting.clear()

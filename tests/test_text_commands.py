@@ -72,27 +72,21 @@ class TextCommandTests(unittest.TestCase):
     @patch("jarvis.app.dictate", return_value=True)
     @patch("jarvis.app.interpret", return_value=Intent("dictate", text="hello"))
     @patch("jarvis.text_commands.LocalServer", FakeServer)
-    def test_dictation_waits_for_confirmation_and_refocus(self, interpret, dictate):
+    def test_dictation_refocuses_without_confirmation(self, interpret, dictate):
         target = Target(123, (1, 2), "Message")
         self.commands.start(self.config, "type hello", (target, ""))
-        self.wait_for("text_prompt")
-        dictate.assert_not_called()
-        self.commands.answer("confirm")
-        self.wait_for("text_refocus")
+        self.assertEqual(self.wait_for("text_refocus")[1], 123)
         dictate.assert_not_called()
         self.commands.refocus_event.set()
         self.wait_for("text_done")
         self.commands.worker.join()
-        dictate.assert_called_once_with(target, "hello", self.commands.assistant.stop_event,
-                                         self.config["dictation_fields"], self.config["apps"])
+        dictate.assert_called_once_with(target, "hello", self.commands.assistant.stop_event)
 
     @patch("jarvis.app.dictate")
     @patch("jarvis.app.interpret", return_value=Intent("dictate", text="hello"))
     @patch("jarvis.text_commands.LocalServer", FakeServer)
     def test_cancelling_pending_refocus_never_dictates(self, interpret, dictate):
         self.commands.start(self.config, "type hello", (Target(123, (1, 2), "Message"), ""))
-        self.wait_for("text_prompt")
-        self.commands.answer("confirm")
         self.wait_for("text_refocus")
         self.commands.stop()
         self.wait_for("text_done")
@@ -102,12 +96,12 @@ class TextCommandTests(unittest.TestCase):
     @patch("jarvis.app.dictate")
     @patch("jarvis.app.interpret", return_value=Intent("dictate", text="hello"))
     @patch("jarvis.text_commands.LocalServer", FakeServer)
-    def test_unapproved_snapshot_does_not_prompt_or_dictate(self, interpret, dictate):
-        self.commands.start(self.config, "type hello", (None, "Select an approved field first."))
+    def test_missing_snapshot_does_not_prompt_or_dictate(self, interpret, dictate):
+        self.commands.start(self.config, "type hello", (None, "Select a field first."))
         self.wait_for("text_done")
         self.commands.worker.join()
         dictate.assert_not_called()
-        self.assertIn("Select an approved field first.",
+        self.assertIn("Select a field first.",
                       self.commands.assistant.history_path.read_text(encoding="utf-8"))
 
 

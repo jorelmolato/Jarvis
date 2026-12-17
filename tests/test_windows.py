@@ -16,7 +16,7 @@ class WindowSafetyTests(unittest.TestCase):
     def test_refuses_changed_field(self, focused, send):
         focused.return_value = windows.Target(123, (1, 3), "Message")
         with self.assertRaises(RuntimeError):
-            windows.dictate(self.target, "hello", self.stop, [], {})
+            windows.dictate(self.target, "hello", self.stop)
         send.assert_not_called()
 
     @patch("jarvis.windows._send")
@@ -25,7 +25,7 @@ class WindowSafetyTests(unittest.TestCase):
     def test_stopped_dictation_never_sends_input(self, focused, is_window, send):
         focused.return_value = self.target
         self.stop.set()
-        self.assertFalse(windows.dictate(self.target, "hello", self.stop, [], {}))
+        self.assertFalse(windows.dictate(self.target, "hello", self.stop))
         send.assert_not_called()
 
     @patch("jarvis.windows._send")
@@ -33,38 +33,77 @@ class WindowSafetyTests(unittest.TestCase):
     @patch("jarvis.windows.focused_target")
     def test_dictation_produces_unicode_key_pairs(self, focused, is_window, send):
         focused.return_value = self.target
-        self.assertTrue(windows.dictate(self.target, "A", self.stop, [], {}))
+        self.assertTrue(windows.dictate(self.target, "A", self.stop))
         inputs = send.call_args.args[0]
         self.assertEqual([(i.ki.wScan, i.ki.dwFlags) for i in inputs],
                          [(ord("A"), 4), (ord("A"), 6)])
 
     @patch("jarvis.windows.auto.GetFocusedControl")
     @patch("jarvis.windows.user32.GetForegroundWindow", return_value=123)
-    def test_password_or_unlabeled_fields_are_refused(self, foreground, focused):
-        control = Mock(ControlTypeName="EditControl", IsPassword=True)
+    def test_password_and_unlabeled_fields_are_allowed_but_readonly_is_not(self, foreground, focused):
+        control = Mock(ControlTypeName="EditControl", IsPassword=True, IsEnabled=True, Name="")
         focused.return_value = control
-        with self.assertRaisesRegex(RuntimeError, "password"):
-            windows.focused_target([], {})
+        control.GetRuntimeId.return_value = [1, 2]
+        control.GetPattern.return_value.IsReadOnly = False
+        self.assertEqual(windows.focused_target(), windows.Target(123, (1, 2), "selected field", True))
         control.IsPassword = False
-        control.Name = ""
-        control.GetValuePattern.return_value.IsReadOnly = False
-        with self.assertRaisesRegex(RuntimeError, "label"):
-            windows.focused_target([], {})
+        self.assertEqual(windows.focused_target(), windows.Target(123, (1, 2), "selected field"))
+        control.GetPattern.return_value.IsReadOnly = True
+        with self.assertRaisesRegex(RuntimeError, "editable"):
+            windows.focused_target()
 
-    @patch("jarvis.windows.psutil.Process")
     @patch("jarvis.windows.auto.GetFocusedControl")
     @patch("jarvis.windows.user32.GetForegroundWindow", return_value=123)
-    def test_only_explicitly_approved_app_and_label_are_accepted(self, foreground, focused, process):
-        control = Mock(ControlTypeName="EditControl", IsPassword=False, Name="Search", ProcessId=123)
-        control.GetValuePattern.return_value.IsReadOnly = False
+    def test_any_accessible_editable_control_is_accepted(self, foreground, focused):
+        control = Mock(ControlTypeName="ComboBoxControl", IsPassword=False, IsEnabled=True, Name="Search")
+        control.GetPattern.return_value.IsReadOnly = False
         control.GetRuntimeId.return_value = [1, 2]
         focused.return_value = control
-        process.return_value.exe.return_value = "C:\\chrome.exe"
-        apps = {"chrome": "C:\\chrome.exe"}
-        with self.assertRaisesRegex(RuntimeError, "not approved"):
-            windows.focused_target([], apps)
-        self.assertEqual(windows.focused_target([{"app": "chrome", "label": "Search"}], apps),
-                         self.target.__class__(123, (1, 2), "Search"))
+        self.assertEqual(windows.focused_target(), windows.Target(123, (1, 2), "Search"))
+        control.IsEnabled = False
+        with self.assertRaisesRegex(RuntimeError, "editable"):
+            windows.focused_target()
+
+    @patch("jarvis.windows.auto.GetFocusedControl")
+    @patch("jarvis.windows.user32.GetForegroundWindow", return_value=123)
+    def test_text_pattern_without_value_pattern_must_confirm_writable(self, foreground, focused):
+        control = Mock(IsPassword=False, IsEnabled=True, Name="Editor")
+        control.GetRuntimeId.return_value = [1, 2]
+        text_pattern = Mock()
+        text_pattern.DocumentRange.GetAttributeValue.return_value = False
+        control.GetPattern.side_effect = lambda pattern: (
+            text_pattern if pattern == windows.auto.PatternId.TextPattern else None)
+        focused.return_value = control
+        self.assertEqual(windows.focused_target(), windows.Target(123, (1, 2), "Editor"))
+        for value in (True, None):
+            text_pattern.DocumentRange.GetAttributeValue.return_value = value
+            with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, "editable"):
+                windows.focused_target()
+
+    @patch("jarvis.windows._send")
+    @patch("jarvis.windows.user32.IsWindow", return_value=True)
+    @patch("jarvis.windows.focused_target")
+    def test_password_state_changes_prevent_typing(self, focused, is_window, send):
+        focused.return_value = windows.Target(123, (1, 2), "Message", True)
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            windows.dictate(self.target, "hello", self.stop)
+        send.assert_not_called()
+
+    @patch("jarvis.windows.comtypes.client.CreateObject")
+    def test_installed_apps_match_exact_names_and_reject_ambiguity(self, create):
+        first = Mock(Name="Sample App", Path="sample!app")
+        second = Mock(Name="Sample App", Path="another!app")
+        items = create.return_value.NameSpace.return_value.Items.return_value
+        items.Count = 1
+        items.Item.return_value = first
+        self.assertIs(windows.find_installed_app("sample app"), first)
+        windows.launch_installed_app(first)
+        first.InvokeVerb.assert_called_once_with("open")
+        self.assertIsNone(windows.find_installed_app("unrelated"))
+        items.Count = 2
+        items.Item.side_effect = [first, second]
+        with self.assertRaisesRegex(RuntimeError, "More than one"):
+            windows.find_installed_app("sample app")
 
     @patch("jarvis.windows._send")
     @patch("jarvis.windows.time.sleep")

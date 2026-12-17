@@ -7,10 +7,8 @@
   "voice_volume": 100,
   "overlay_enabled": true,
   "start_listening": false,
+  "listening_shortcut": "Ctrl+I",
   "apps": {
     "chrome": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
-  },
-  "dictation_fields": [
-    {"app": "chrome", "label": "Address and search bar"}
-  ]
+  }
 }

@@ -62,6 +62,13 @@ class IntentTests(unittest.TestCase):
             with self.subTest(intent=intent), self.assertRaises(ValueError):
                 verify_transcript(intent, text)
 
+    def test_dictation_is_parsed_verbatim_without_confirmation_words_or_model(self):
+        intent = interpret("type in do not stop", {}, "unused", 1)
+        self.assertEqual(intent, Intent("dictate", text="do not stop"))
+        verify_transcript(intent, "type in do not stop")
+        with self.assertRaises(ValueError):
+            verify_transcript(Intent("dictate", text="stop"), "type in do not stop")
+
 
 if __name__ == "__main__":
     unittest.main()
