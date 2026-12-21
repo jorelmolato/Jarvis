@@ -3,6 +3,7 @@ from PySide6.QtGui import QKeySequence
 
 
 DEFAULT_LISTENING_SHORTCUT = "Ctrl+I"
+DEFAULT_CONTINUOUS_SHORTCUT = "Ctrl+L"
 
 
 def parse_listening_shortcut(value):

@@ -72,6 +72,79 @@ class AssistantTests(unittest.TestCase):
         self.assistant.stop()
         self.assertFalse(self.assistant.request_command())
 
+    @patch("jarvis.app.focused_target", return_value=None)
+    @patch("jarvis.app.interpret", return_value=Intent("unsupported"))
+    def test_continuous_mode_processes_commands_without_wake_or_timeout_prompts(self, interpret, focused):
+        self.assistant.continuous.set()
+        assistant = self.assistant
+
+        class ContinuousSpeech:
+            def __init__(self):
+                self.calls = 0
+
+            def listen(self, **kwargs):
+                self.calls += 1
+                self_assert.assertFalse(kwargs.get("wake", False))
+                if self.calls == 1:
+                    return ""
+                if self.calls == 2:
+                    kwargs["on_processing"]()
+                    return "do something"
+                assistant.stop_event.set()
+                return ""
+
+        self_assert = self
+        self.assistant.listen_loop(self.config, ContinuousSpeech(), 1234, lambda _: None, self.spoken.append,
+                                   shortcut_enabled=True)
+        interpret.assert_called_once()
+        self.assertNotIn("Yes?", self.spoken)
+        self.assertNotIn("I did not hear a request.", self.spoken)
+        self.assertIn(("phase", "processing"), list(assistant.events.queue))
+
+    @patch("jarvis.app.interpret")
+    def test_disabling_continuous_mode_discards_inflight_transcript(self, interpret):
+        assistant = self.assistant
+        assistant.continuous.set()
+
+        class ContinuousSpeech:
+            def listen(self, **kwargs):
+                if kwargs.get("wake"):
+                    assistant.stop_event.set()
+                    return ""
+                assistant.toggle_continuous()
+                return "click something"
+
+        assistant.listen_loop(self.config, ContinuousSpeech(), 1234, lambda _: None, self.spoken.append,
+                              shortcut_enabled=True)
+        interpret.assert_not_called()
+
+    @patch("jarvis.app.focused_target", return_value=None)
+    @patch("jarvis.app.interpret", return_value=Intent("unsupported"))
+    def test_hotkey_interrupts_wake_listening_and_starts_continuous_commands(self, interpret, focused):
+        assistant = self.assistant
+
+        class Speech:
+            def __init__(self):
+                self.calls = 0
+
+            def listen(self, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    self_assert.assertTrue(kwargs["wake"])
+                    assistant.toggle_continuous()
+                    return None
+                if self.calls == 2:
+                    self_assert.assertFalse(kwargs.get("wake", False))
+                    return "do something"
+                assistant.stop_event.set()
+                return ""
+
+        self_assert = self
+        assistant.listen_loop(self.config, Speech(), 1234, lambda _: None, self.spoken.append,
+                              shortcut_enabled=True)
+        interpret.assert_called_once()
+        self.assertNotIn("Yes?", self.spoken)
+
     @patch("jarvis.app.dictate", return_value=True)
     @patch("jarvis.app.interpret", return_value=Intent("dictate", text="where are you"))
     @patch("jarvis.app.focused_target")

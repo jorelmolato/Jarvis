@@ -51,6 +51,10 @@ class SettingsTests(unittest.TestCase):
         for shortcut in ("", "I", "Ctrl+Alt+Space", "Ctrl+I, Ctrl+J", "Meta+I", "Ctrl+Left", None):
             with self.subTest(shortcut=shortcut), self.assertRaises(ValueError):
                 validate_config(dict(self.config, listening_shortcut=shortcut))
+        with self.assertRaisesRegex(ValueError, "must be different"):
+            validate_config(dict(self.config, continuous_shortcut="Ctrl+I"))
+        with self.assertRaises(ValueError):
+            validate_config(dict(self.config, continuous_shortcut="Ctrl+Alt+Space"))
 
     @patch("jarvis.audio.sd.check_input_settings")
     @patch("jarvis.audio.microphones")

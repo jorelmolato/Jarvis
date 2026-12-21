@@ -13,7 +13,7 @@ import uiautomation as auto
 
 from .audio import Speech, resolve_microphone
 from .browser import PageUnavailable, capture_page, find_matches, invoke_match
-from .hotkeys import DEFAULT_LISTENING_SHORTCUT, parse_listening_shortcut
+from .hotkeys import DEFAULT_CONTINUOUS_SHORTCUT, DEFAULT_LISTENING_SHORTCUT, parse_listening_shortcut
 from .intent import Intent, application_request, interpret, normalized, verify_transcript, website_request
 from .server import LocalServer
 from .visual import capture_visual, find_visual_matches, invoke_visual_match
@@ -57,7 +57,10 @@ def validate_config(config):
         raise ValueError("Overlay setting must be true or false.")
     if not isinstance(config.get("start_listening", False), bool):
         raise ValueError("Start listening setting must be true or false.")
-    parse_listening_shortcut(config.get("listening_shortcut", DEFAULT_LISTENING_SHORTCUT))
+    listening_key = parse_listening_shortcut(config.get("listening_shortcut", DEFAULT_LISTENING_SHORTCUT))
+    continuous_key = parse_listening_shortcut(config.get("continuous_shortcut", DEFAULT_CONTINUOUS_SHORTCUT))
+    if listening_key == continuous_key:
+        raise ValueError("Listening and continuous listening shortcuts must be different.")
     volume = config.get("voice_volume", 100)
     if isinstance(volume, bool) or not isinstance(volume, int) or not 0 <= volume <= 100:
         raise ValueError("Voice volume must be between 0 and 100.")
@@ -113,6 +116,9 @@ class Assistant:
         self.shortcut_event = threading.Event()
         self.shortcut_lock = threading.Lock()
         self.shortcut_allowed = False
+        self.continuous = threading.Event()
+        self.mode_changed = threading.Event()
+        self.shortcut_requested = False
 
     def record(self, speaker, message):
         timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -123,13 +129,19 @@ class Assistant:
         except OSError as exc:
             raise HistoryError(f"Cannot write history log {self.history_path}: {exc}") from exc
 
-    def start(self, config, path, *, shortcut=False):
+    def start(self, config, path, *, shortcut=False, continuous=False):
         if self.worker and self.worker.is_alive():
             return False
         validate_config(config)
         self.stop_event.clear()
         with self.shortcut_lock:
             self.shortcut_event.clear()
+            self.mode_changed.clear()
+            self.shortcut_requested = shortcut
+            if continuous:
+                self.continuous.set()
+            else:
+                self.continuous.clear()
             self.shortcut_allowed = True
             if shortcut:
                 self.shortcut_event.set()
@@ -143,6 +155,9 @@ class Assistant:
         with self.shortcut_lock:
             self.shortcut_allowed = False
             self.shortcut_event.clear()
+            self.shortcut_requested = False
+            self.continuous.clear()
+            self.mode_changed.set()
         self.events.put(("phase", "idle"))
         self.events.put(("status", "Stopping; waiting for the current operation..."))
 
@@ -154,7 +169,18 @@ class Assistant:
             if not self.shortcut_allowed or self.shortcut_event.is_set() or self.stop_event.is_set():
                 return False
             self.shortcut_event.set()
+            self.shortcut_requested = True
             return True
+
+    def toggle_continuous(self):
+        with self.shortcut_lock:
+            if self.continuous.is_set():
+                self.continuous.clear()
+            else:
+                self.continuous.set()
+            self.mode_changed.set()
+            self.shortcut_event.set()
+            return self.continuous.is_set()
 
     def run(self, config, path):
         def status(message):
@@ -186,6 +212,9 @@ class Assistant:
             with self.shortcut_lock:
                 self.shortcut_allowed = False
                 self.shortcut_event.clear()
+                self.shortcut_requested = False
+                self.continuous.clear()
+                self.mode_changed.set()
             self.phase("idle")
             self.events.put(("done", ""))
 
@@ -206,16 +235,36 @@ class Assistant:
                 return None, "Windows could not inspect the selected field."
 
         while not self.stop_event.is_set():
+            continuous = self.continuous.is_set()
             self.phase("idle")
-            status(f"Listening for '{config['wake_phrase']}'.")
-            if shortcut_enabled:
+            status("Continuous listening active." if continuous else f"Listening for '{config['wake_phrase']}'.")
+            if continuous:
+                with self.shortcut_lock:
+                    self.mode_changed.clear()
+                    if not self.continuous.is_set():
+                        continue
+                transcript = speech.listen(timeout=12, trigger=self.mode_changed,
+                                           on_processing=lambda: self.phase("processing"))
+                if self.stop_event.is_set():
+                    break
+                if self.mode_changed.is_set() or not self.continuous.is_set():
+                    continue
+                if not transcript:
+                    continue
+                shortcut = False
+                wake_result = True
+            elif shortcut_enabled:
                 with self.shortcut_lock:
                     self.shortcut_allowed = True
                 wake_result = speech.listen(wake=True, trigger=self.shortcut_event)
                 with self.shortcut_lock:
-                    shortcut = self.shortcut_event.is_set()
+                    shortcut = (self.shortcut_requested or
+                                (self.shortcut_event.is_set() and not self.mode_changed.is_set()))
+                    self.shortcut_requested = False
                     self.shortcut_event.clear()
                     self.shortcut_allowed = False
+                if self.continuous.is_set() and not shortcut:
+                    continue
             else:
                 wake_result = speech.listen(wake=True)
                 shortcut = False
@@ -224,7 +273,9 @@ class Assistant:
             if not shortcut and not wake_result:
                 continue
             command_target = None
-            if shortcut:
+            if continuous:
+                pass
+            elif shortcut:
                 if target_snapshot is None:
                     captured = capture_target()
                     if captured[0] is not None:

@@ -99,7 +99,7 @@ class Speech:
             texts.append(segment.text.strip())
         return " ".join(text for text in texts if text).rstrip(".,?!")
 
-    def listen(self, *, wake=False, timeout=None, trigger=None, on_ready=None):
+    def listen(self, *, wake=False, timeout=None, trigger=None, on_ready=None, on_processing=None):
         grammar = json.dumps([self.wake_phrase, "[unk]"]) if wake else None
         recognizer = (KaldiRecognizer(self.model, 16000, grammar)
                       if grammar else KaldiRecognizer(self.model, 16000))
@@ -131,6 +131,8 @@ class Speech:
                     else:
                         recognizer.Result()
                         self.collecting.clear()
+                        if on_processing:
+                            on_processing()
                         text = self.transcribe(chunks)
                         chunks.clear()
                         if text or self.stop.is_set():
@@ -139,6 +141,8 @@ class Speech:
                         self.collecting.set()
             if not wake and not self.stop.is_set():
                 self.collecting.clear()
+                if on_processing and chunks:
+                    on_processing()
                 return self.transcribe(chunks)
             return ""
         finally:

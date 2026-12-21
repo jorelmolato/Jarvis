@@ -149,6 +149,51 @@ class DesktopTests(unittest.TestCase):
             error.assert_called_once()
             self.window._set_running(False)
 
+    def test_continuous_hotkey_toggles_and_updates_glow_even_when_disabled(self):
+        message = wintypes.MSG()
+        message.message = 0x0312
+        message.wParam = self.window.hotkey_filter.continuous_id
+        with patch.object(self.window, "start_listening") as start:
+            self.window.hotkey_filter.nativeEventFilter(b"windows_generic_MSG", ctypes.addressof(message))
+            start.assert_called_once_with(continuous=True)
+        self.window._set_running(True)
+        self.window.config["overlay_enabled"] = False
+        self.window.toggle_continuous()
+        self.assertTrue(self.window.assistant.continuous.is_set())
+        self.assertEqual(self.window.overlays.phase, "continuous")
+        self.assertTrue(all(window.isVisible() for window in self.window.overlays.windows.values()))
+        self.window.assistant.events.put(("phase", "processing"))
+        self.window.poll()
+        self.assertEqual(self.window.overlays.phase, "continuous_processing")
+        self.window.toggle_continuous()
+        self.assertFalse(self.window.assistant.continuous.is_set())
+        self.assertFalse(any(window.isVisible() for window in self.window.overlays.windows.values()))
+        self.window._set_running(False)
+
+    def test_continuous_glow_colors_are_rendered(self):
+        screen = next(iter(self.window.overlays.windows))
+        glow = self.window.overlays.windows[screen]
+        for phase, expected in (("continuous", (255, 200, 87)),
+                                ("continuous_processing", (230, 230, 250))):
+            with self.subTest(phase=phase):
+                self.window.overlays.set_state(phase, True)
+                image = glow.grab().toImage()
+                color = image.pixelColor(glow.width() - 3, glow.height() - 3)
+                for actual, wanted in zip((color.red(), color.green(), color.blue()), expected):
+                    self.assertLessEqual(abs(actual - wanted), 2)
+
+    def test_continuous_shortcut_changes_and_conflicts_are_rejected(self):
+        self.window.continuous_shortcut.setKeySequence(QKeySequence("Alt+F8"))
+        with patch("jarvis.ui.save_config") as save:
+            self.assertTrue(self.window.save_settings())
+        self.assertEqual(save.call_args.args[0]["continuous_shortcut"], "Alt+F8")
+        self.register.assert_any_call(int(self.window.winId()), 0x4A56, 0x4001, 0x77)
+        self.unregister.assert_any_call(int(self.window.winId()), 0x4A55)
+        self.window.continuous_shortcut.setKeySequence(QKeySequence("Ctrl+I"))
+        with patch("jarvis.ui.QMessageBox.warning"), patch("jarvis.ui.save_config") as save:
+            self.assertFalse(self.window.save_settings())
+            save.assert_not_called()
+
     def test_shortcut_field_captures_keystrokes_and_native_event_dispatches(self):
         self.window.listening_shortcut.setFocus()
         QTest.keyClick(self.window.listening_shortcut, Qt.Key.Key_F9, Qt.KeyboardModifier.AltModifier)

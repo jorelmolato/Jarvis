@@ -33,6 +33,27 @@ class AudioTests(unittest.TestCase):
     @patch("jarvis.audio.Model")
     @patch("jarvis.audio.WhisperModel")
     @patch("jarvis.audio.sd.RawInputStream")
+    def test_mode_change_interrupts_command_listening(self, stream, whisper, model, recognizer):
+        stop, trigger = threading.Event(), threading.Event()
+        with Speech("unused", "hey jarvis", stop, whisper_path=Path(".")) as speech:
+            results = []
+            worker = threading.Thread(target=lambda: results.append(speech.listen(trigger=trigger)))
+            worker.start()
+            try:
+                self.assertTrue(speech.collecting.wait(2))
+                trigger.set()
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(results, [None])
+                whisper.return_value.transcribe.assert_not_called()
+            finally:
+                stop.set()
+                worker.join(2)
+
+    @patch("jarvis.audio.KaldiRecognizer")
+    @patch("jarvis.audio.Model")
+    @patch("jarvis.audio.WhisperModel")
+    @patch("jarvis.audio.sd.RawInputStream")
     def test_buffers_audio_only_during_listening(self, stream, whisper, model, recognizer):
         callback = None
 

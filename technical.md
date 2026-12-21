@@ -28,6 +28,8 @@ There are two input paths:
 
 The configurable global listening shortcut (Ctrl+I by default) starts listening if needed, bypasses the wake phrase, and displays the command glow when ready. After the command, wake-phrase listening continues until stopped.
 
+The separate configurable continuous shortcut (Ctrl+L by default) starts or toggles continuous mode. Continuous mode listens for successive commands without a wake phrase, with a gold overlay while listening and lavender while processing; its indicator remains enabled even if the ordinary overlay is disabled. Toggling off discards a pending continuous utterance and returns to wake-phrase listening. A command already being processed or awaiting confirmation can finish, and speech is not collected while Jarvis processes or speaks.
+
 Text mode does not start the microphone. The UI prevents starting a text command while voice listening is active.
 
 ## 2. Voice: audio becomes text

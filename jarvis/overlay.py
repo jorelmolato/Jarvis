@@ -27,13 +27,14 @@ class CornerGlow(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         intensity = 0.75 + 0.2 * math.sin(self.tick / 5)
-        blue = {"command": (35, 155, 255), "processing": (78, 115, 255),
-                "confirmation": (99, 197, 255)}.get(self.phase, (35, 155, 255))
+        color = {"command": (35, 155, 255), "processing": (78, 115, 255),
+                 "confirmation": (99, 197, 255), "continuous": (255, 200, 87),
+                 "continuous_processing": (230, 230, 250)}.get(self.phase, (35, 155, 255))
         center = QPointF(self.width() - 3, self.height() - 3)
         glow = QRadialGradient(center, max(self.width(), self.height()) * 0.95)
-        glow.setColorAt(0, QColor(*blue, int(160 * intensity)))
-        glow.setColorAt(0.35, QColor(*blue, int(70 * intensity)))
-        glow.setColorAt(1, QColor(*blue, 0))
+        glow.setColorAt(0, QColor(*color, int(160 * intensity)))
+        glow.setColorAt(0.35, QColor(*color, int(70 * intensity)))
+        glow.setColorAt(1, QColor(*color, 0))
         painter.fillRect(QRectF(self.rect()), glow)
 
 
@@ -72,7 +73,8 @@ class Overlays:
         self.refresh()
 
     def refresh(self):
-        visible = self.enabled and self.phase in ("command", "processing", "confirmation")
+        visible = (self.phase in ("continuous", "continuous_processing") or
+                   self.enabled and self.phase in ("command", "processing", "confirmation"))
         if visible and not self.timer.isActive():
             self.timer.start(50)
         elif not visible:

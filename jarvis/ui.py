@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from .app import Assistant, ROOT, load_config, save_config
 from .audio import microphones
 from .browser import capture_page
-from .hotkeys import DEFAULT_LISTENING_SHORTCUT, parse_listening_shortcut
+from .hotkeys import DEFAULT_CONTINUOUS_SHORTCUT, DEFAULT_LISTENING_SHORTCUT, parse_listening_shortcut
 from .overlay import Overlays
 from .text_commands import TextCommands
 from .voice import DEFAULT_VOICE, VOICES
@@ -78,11 +78,13 @@ def icon(active):
 
 
 class HotkeyFilter(QAbstractNativeEventFilter):
-    def __init__(self, callback, listening_callback):
+    def __init__(self, callback, listening_callback, continuous_callback):
         super().__init__()
         self.callback = callback
         self.listening_callback = listening_callback
+        self.continuous_callback = continuous_callback
         self.listening_id = None
+        self.continuous_id = None
 
     def nativeEventFilter(self, event_type, message):
         if event_type in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
@@ -92,6 +94,9 @@ class HotkeyFilter(QAbstractNativeEventFilter):
                 return True, 0
             if msg.message == 0x0312 and msg.wParam == self.listening_id:
                 self.listening_callback()
+                return True, 0
+            if msg.message == 0x0312 and msg.wParam == self.continuous_id:
+                self.continuous_callback()
                 return True, 0
         return False, 0
 
@@ -146,6 +151,7 @@ class MainWindow(QMainWindow):
         self.quitting = False
         self.active = False
         self.stopping = False
+        self.current_phase = "idle"
         self.error_message = ""
         self.setWindowTitle("Jarvis")
         self.resize(800, 700)
@@ -159,7 +165,7 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.poll)
         self.timer.start(100)
         self._set_running(False)
-        self.hotkey_filter = HotkeyFilter(self.open_command_panel, self.shortcut_command)
+        self.hotkey_filter = HotkeyFilter(self.open_command_panel, self.shortcut_command, self.toggle_continuous)
         self.application.installNativeEventFilter(self.hotkey_filter)
         self.hotkey_registered = bool(user32.RegisterHotKey(
             int(self.winId()), 0x4A52, 0x0001 | 0x0002 | 0x4000, 0x20))
@@ -170,6 +176,11 @@ class MainWindow(QMainWindow):
             self.hotkey_filter.listening_id = 0x4A53
         else:
             self.show_error("The listening shortcut is unavailable. Choose another in settings.")
+        modifiers, key = parse_listening_shortcut(config.get("continuous_shortcut", DEFAULT_CONTINUOUS_SHORTCUT))
+        if user32.RegisterHotKey(int(self.winId()), 0x4A55, modifiers, key):
+            self.hotkey_filter.continuous_id = 0x4A55
+        else:
+            self.show_error("The continuous listening shortcut is unavailable. Choose another in settings.")
         if config.get("start_listening", False):
             QTimer.singleShot(0, self.start_listening)
 
@@ -235,6 +246,9 @@ class MainWindow(QMainWindow):
         self.listening_shortcut = QKeySequenceEdit()
         self.listening_shortcut.setMaximumSequenceLength(1)
         form.addRow("Listening shortcut", self.listening_shortcut)
+        self.continuous_shortcut = QKeySequenceEdit()
+        self.continuous_shortcut.setMaximumSequenceLength(1)
+        form.addRow("Continuous listening shortcut", self.continuous_shortcut)
         self.voice_combo = QComboBox()
         for voice, (label, _) in VOICES.items():
             self.voice_combo.addItem(label, voice)
@@ -248,11 +262,13 @@ class MainWindow(QMainWindow):
         volume_row.addWidget(self.volume_label)
         form.addRow("Voice volume", volume_row)
         layout.addLayout(form)
-        self.overlay_check = QCheckBox("Show blue command glow on all screens")
+        self.overlay_check = QCheckBox("Show command glow on all screens")
         self.start_check = QCheckBox("Start listening when Jarvis opens")
         layout.addWidget(self.overlay_check)
         layout.addWidget(self.start_check)
-        hint = QLabel("The global listening shortcut starts a command without the wake phrase. "
+        hint = QLabel("The listening shortcut starts one command without the wake phrase. "
+                      "The continuous shortcut toggles hands-free commands without the wake phrase. "
+                      "Its gold or lavender glow stays visible even if the command glow is disabled. "
                       "Wait for the blue glow before speaking. "
                       "Use Ctrl, Alt, or Shift with a letter, number, Space, or function key. "
                       "Dictation types immediately into the selected field, including password fields. "
@@ -323,6 +339,9 @@ class MainWindow(QMainWindow):
         self.wake.setText(self.config["wake_phrase"])
         self.listening_shortcut.setKeySequence(QKeySequence.fromString(
             self.config.get("listening_shortcut", DEFAULT_LISTENING_SHORTCUT),
+            QKeySequence.SequenceFormat.PortableText))
+        self.continuous_shortcut.setKeySequence(QKeySequence.fromString(
+            self.config.get("continuous_shortcut", DEFAULT_CONTINUOUS_SHORTCUT),
             QKeySequence.SequenceFormat.PortableText))
         self.voice_combo.setCurrentIndex(self.voice_combo.findData(self.config.get("voice", DEFAULT_VOICE)))
         self.volume.setValue(self.config.get("voice_volume", 100))
@@ -395,35 +414,53 @@ class MainWindow(QMainWindow):
         config["start_listening"] = self.start_check.isChecked()
         config["listening_shortcut"] = self.listening_shortcut.keySequence().toString(
             QKeySequence.SequenceFormat.PortableText)
+        config["continuous_shortcut"] = self.continuous_shortcut.keySequence().toString(
+            QKeySequence.SequenceFormat.PortableText)
         rows = self.table_values(self.apps_table)
         if len({name for name, _ in rows}) != len(rows):
             QMessageBox.warning(self, "Settings", "Application names must be unique.")
             return False
         config["apps"] = dict(rows)
         new_id = None
+        new_continuous_id = None
         try:
             modifiers, key = parse_listening_shortcut(config["listening_shortcut"])
+            continuous_key = parse_listening_shortcut(config["continuous_shortcut"])
+            if (modifiers, key) == continuous_key:
+                raise ValueError("Listening and continuous listening shortcuts must be different.")
             old_shortcut = self.config.get("listening_shortcut", DEFAULT_LISTENING_SHORTCUT)
             if parse_listening_shortcut(old_shortcut) != (modifiers, key):
                 new_id = 0x4A54 if self.hotkey_filter.listening_id == 0x4A53 else 0x4A53
                 if not user32.RegisterHotKey(int(self.winId()), new_id, modifiers, key):
                     new_id = None
                     raise ValueError("The listening shortcut is unavailable. Choose another shortcut.")
+            old_continuous = self.config.get("continuous_shortcut", DEFAULT_CONTINUOUS_SHORTCUT)
+            if parse_listening_shortcut(old_continuous) != continuous_key:
+                new_continuous_id = 0x4A56 if self.hotkey_filter.continuous_id == 0x4A55 else 0x4A55
+                if not user32.RegisterHotKey(int(self.winId()), new_continuous_id, *continuous_key):
+                    new_continuous_id = None
+                    raise ValueError("The continuous listening shortcut is unavailable. Choose another shortcut.")
             save_config(config)
         except (OSError, ValueError) as exc:
             if new_id is not None:
                 user32.UnregisterHotKey(int(self.winId()), new_id)
+            if new_continuous_id is not None:
+                user32.UnregisterHotKey(int(self.winId()), new_continuous_id)
             QMessageBox.warning(self, "Settings", str(exc))
             return False
         if new_id is not None:
             if self.hotkey_filter.listening_id is not None:
                 user32.UnregisterHotKey(int(self.winId()), self.hotkey_filter.listening_id)
             self.hotkey_filter.listening_id = new_id
+        if new_continuous_id is not None:
+            if self.hotkey_filter.continuous_id is not None:
+                user32.UnregisterHotKey(int(self.winId()), self.hotkey_filter.continuous_id)
+            self.hotkey_filter.continuous_id = new_continuous_id
         self.config = config
         self.status.setText("Settings saved. Microphone is off.")
         return True
 
-    def start_listening(self, *, shortcut=False):
+    def start_listening(self, *, shortcut=False, continuous=False):
         if self.text_commands.worker and self.text_commands.worker.is_alive():
             self.show_error("Finish or cancel the text command before starting listening.")
             return
@@ -431,8 +468,12 @@ class MainWindow(QMainWindow):
             return
         self.error_message = ""
         try:
-            if self.assistant.start(copy.deepcopy(self.config), self.speech_path, shortcut=shortcut):
+            if self.assistant.start(copy.deepcopy(self.config), self.speech_path,
+                                    shortcut=shortcut, continuous=continuous):
                 self._set_running(True)
+                if continuous:
+                    self.current_phase = "processing"
+                    self.update_overlay()
             else:
                 self.show_error("Wait for listening to finish stopping.")
         except (OSError, ValueError, RuntimeError) as exc:
@@ -458,6 +499,25 @@ class MainWindow(QMainWindow):
         else:
             self.start_listening(shortcut=True)
 
+    def toggle_continuous(self):
+        if self.quitting:
+            return
+        if self.stopping:
+            self.show_error("Wait for listening to finish stopping.")
+        elif self.active:
+            enabled = self.assistant.toggle_continuous()
+            self.status.setText("Continuous listening enabled." if enabled else
+                                "Continuous listening off; wake phrase listening remains active.")
+            self.update_overlay()
+        else:
+            self.start_listening(continuous=True)
+
+    def update_overlay(self):
+        phase = self.current_phase
+        if self.assistant.continuous.is_set():
+            phase = "continuous_processing" if phase == "processing" else "continuous"
+        self.overlays.set_state(phase, self.config.get("overlay_enabled", True))
+
     def _set_running(self, active):
         self.active = active
         self.stopping = False
@@ -480,11 +540,13 @@ class MainWindow(QMainWindow):
                     self.heard.setText(f"Last heard: {value}")
                 elif kind == "phase":
                     if not self.quitting:
-                        self.overlays.set_state(value, self.config.get("overlay_enabled", True))
+                        self.current_phase = value
+                        self.update_overlay()
                 elif kind == "error":
                     self.error_message = value
                     self.show_error(value)
                 elif kind == "done":
+                    self.current_phase = "idle"
                     self.overlays.set_state("idle", False)
                     if not self.quitting:
                         self._set_running(False)
@@ -647,6 +709,9 @@ class MainWindow(QMainWindow):
             if self.hotkey_filter.listening_id is not None:
                 user32.UnregisterHotKey(int(self.winId()), self.hotkey_filter.listening_id)
                 self.hotkey_filter.listening_id = None
+            if self.hotkey_filter.continuous_id is not None:
+                user32.UnregisterHotKey(int(self.winId()), self.hotkey_filter.continuous_id)
+                self.hotkey_filter.continuous_id = None
             self.application.removeNativeEventFilter(self.hotkey_filter)
             self.setEnabled(False)
             self.stop_listening()

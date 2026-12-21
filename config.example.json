@@ -8,6 +8,7 @@
   "overlay_enabled": true,
   "start_listening": false,
   "listening_shortcut": "Ctrl+I",
+  "continuous_shortcut": "Ctrl+L",
   "apps": {
     "chrome": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
   }
