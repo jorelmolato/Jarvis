@@ -28,9 +28,9 @@ class GazeOverlay(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         x, y = self.point[0] * self.width(), self.point[1] * self.height()
         if self.calibrating:
-            painter.setBrush(QColor("#FFC857"))
+            painter.setBrush(QColor("#FFFFFF"))
             painter.setPen(QPen(QColor("#202020"), 2))
-            painter.drawEllipse(QPointF(x, y), 14, 14)
+            painter.drawEllipse(QPointF(x, y), 18, 18)
         else:
             painter.setBrush(QColor("#FFC857"))
             painter.setPen(QPen(QColor("#202020"), 1))

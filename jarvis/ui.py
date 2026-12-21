@@ -219,7 +219,7 @@ class MainWindow(QMainWindow):
         text_button.clicked.connect(self.open_command_panel)
         controls.addWidget(text_button)
         self.gaze_button = QPushButton("Start eye tracking")
-        self.gaze_button.setToolTip("Uses EyeGestures (GPL-3.0) with the default camera.")
+        self.gaze_button.setToolTip("Uses EyeTrax with the default camera.")
         self.gaze_button.clicked.connect(self.toggle_gaze)
         controls.addWidget(self.gaze_button)
         controls.addStretch()
@@ -570,7 +570,7 @@ class MainWindow(QMainWindow):
         if self.gaze.worker and self.gaze.worker.is_alive():
             self.gaze.stop()
             self.gaze_button.setEnabled(False)
-            self.status.setText("Stopping EyeGestures eye tracking...")
+            self.status.setText("Stopping EyeTrax eye tracking...")
             return
         screen = self.application.primaryScreen()
         if screen is None:
@@ -583,7 +583,7 @@ class MainWindow(QMainWindow):
                                round(geometry.width() * ratio), round(geometry.height() * ratio)):
                 self.gaze_overlay = GazeOverlay(screen)
                 self.gaze_button.setText("Stop eye tracking")
-                self.status.setText("Starting camera and EyeGestures eye tracking...")
+                self.status.setText("Starting camera and EyeTrax eye tracking...")
         except (OSError, RuntimeError) as exc:
             self.show_error(str(exc))
 

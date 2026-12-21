@@ -1,9 +1,12 @@
+import subprocess
+import sys
 import threading
 import time
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
+import eyetrax_worker
 from jarvis.gaze import GazeTracker
 from jarvis.gaze_target import AccessibleTarget, find_gaze_target, invoke_gaze_target
 from jarvis.visual import VisualMatch, VisualWindow, find_gaze_match
@@ -25,6 +28,75 @@ class GazeTests(unittest.TestCase):
         self.tracker.stop()
         with self.assertRaisesRegex(RuntimeError, "stopped"):
             self.tracker.snapshot()
+
+    def test_tracker_process_reports_points_and_stops(self):
+        script = ("import json,time; "
+                  "print(json.dumps({'kind':'point','value':[100,200]}), flush=True); "
+                  "time.sleep(30)")
+        worker = threading.Thread(target=self.tracker._run,
+                                  args=([sys.executable, "-u", "-c", script], 500, 500))
+        worker.start()
+        try:
+            self.assertEqual(self.tracker.events.get(timeout=10), ("point", (0.2, 0.4)))
+        finally:
+            self.tracker.stop()
+            worker.join(timeout=10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.tracker.events.get(timeout=2), ("done", ""))
+        self.assertIsNone(self.tracker.process)
+
+    def test_unexpected_process_exit_reports_diagnostics(self):
+        script = "import sys; print('tracker failed', file=sys.stderr); sys.exit(7)"
+        self.tracker._run([sys.executable, "-c", script], 500, 500)
+        kind, message = self.tracker.events.get_nowait()
+        self.assertEqual(kind, "error")
+        self.assertIn("exit 7", message)
+        self.assertIn("tracker failed", message)
+        self.assertEqual(self.tracker.events.get_nowait(), ("done", ""))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows process handles are required")
+    def test_tracker_exits_when_parent_process_exits(self):
+        parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        code = ("import sys,time; from eyetrax_worker import watch_parent; "
+                "watch_parent(int(sys.argv[1])); print('ready', flush=True); time.sleep(30)")
+        child = subprocess.Popen([sys.executable, "-c", code, str(parent.pid)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+            parent.terminate()
+            parent.wait(timeout=10)
+            self.assertEqual(child.wait(timeout=10), 0)
+        finally:
+            if parent.poll() is None:
+                parent.terminate()
+                parent.wait()
+            if child.poll() is None:
+                child.terminate()
+                child.wait()
+            child.stdout.close()
+            child.stderr.close()
+
+    def test_calibration_collects_samples_at_each_point(self):
+        camera = SimpleNamespace(read=lambda: (True, object()))
+        captured = []
+        estimator = SimpleNamespace(extract_features=lambda frame: ([1.0, 2.0], False),
+                                    train=lambda features, targets: captured.append((features, targets)))
+        clock = iter(i * 0.2 for i in range(1000))
+        with patch.object(eyetrax_worker.time, "monotonic", side_effect=lambda: next(clock)), \
+                patch.object(eyetrax_worker, "emit"):
+            eyetrax_worker.calibrate(camera, estimator, 1000, 800)
+        features, targets = captured[0]
+        self.assertGreaterEqual(len(features), 45)
+        self.assertEqual(set(map(tuple, targets)), set(eyetrax_worker.calibration_points(1000, 800)))
+
+    def test_calibration_fails_when_face_is_not_detected(self):
+        camera = SimpleNamespace(read=lambda: (True, object()))
+        estimator = SimpleNamespace(extract_features=lambda frame: (None, False))
+        clock = iter(i * 0.5 for i in range(100))
+        with patch.object(eyetrax_worker.time, "monotonic", side_effect=lambda: next(clock)), \
+                patch.object(eyetrax_worker, "emit"):
+            with self.assertRaisesRegex(RuntimeError, "Not enough eye samples"):
+                eyetrax_worker.calibrate(camera, estimator, 1000, 800)
 
     @patch("jarvis.gaze_target.auto.ControlFromPoint")
     def test_tab_uses_selection_pattern(self, control_from_point):

@@ -44,7 +44,7 @@ For other foreground applications, voice commands such as **"click settings"** u
 
 ### Experimental eye tracking
 
-Click **Start eye tracking** to turn on the default webcam, then follow the gold calibration dot with your eyes. After calibration, select an application on the primary display, look at its control, and say **"click"** while voice listening is active. The small gold marker shows the estimated gaze position; Jarvis announces the target and requires confirmation. Click **Stop eye tracking** to turn off the camera. Eye tracking uses [EyeGestures](https://github.com/NativeSensors/EyeGestures) (GPL-3.0); it runs locally and camera frames are not intentionally saved.
+Click **Start eye tracking** to turn on the default webcam, then follow the bright white calibration dot with your eyes. After calibration, select an application on the primary display, look at its control, and say **"click"** while voice listening is active. The small gold marker shows the estimated gaze position; Jarvis announces the target and requires confirmation. Click **Stop eye tracking** to turn off the camera. Eye tracking uses [EyeTrax](https://github.com/ck-zhang/EyeTrax) (MIT) in a separate local process; camera frames are not intentionally saved or sent over the network.
 
 Gaze tracking is approximate and experimental: lighting, glasses, head movement, and calibration can cause incorrect targets. Jarvis prefers an accessible button, link, menu item, or tab under the estimated point; otherwise it may offer nearby recognized text, which might not be an actionable control. It refuses ambiguous or stale estimates and rechecks the target before activation, but **confirmation does not guarantee correctness**. Inspect the announced target before confirming. Tracking currently supports the primary display and default camera only, and is unavailable from the text-command panel. Calibration must be repeated after restarting tracking.
 
@@ -91,11 +91,13 @@ The assistant never executes model-generated shell commands. It can launch insta
 
 ## Setup on another Windows machine
 
-Install 64-bit Python 3.13 and enable microphone permission for desktop apps. Kokoro's current dependency does not support Python 3.14. In PowerShell, from this directory:
+Install 64-bit Python 3.13 and Python 3.12 and enable microphone permission for desktop apps. Kokoro's current dependency does not support Python 3.14; EyeTrax requires a separate Python 3.12 environment because its NumPy requirement conflicts with Kokoro. In PowerShell, from this directory:
 
 ```powershell
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+py -3.12 -m venv .venv-eyetrax
+.\.venv-eyetrax\Scripts\python.exe -m pip install -r requirements-eyetrax.txt
 if (-not (Test-Path config.json)) { Copy-Item config.example.json config.json }
 New-Item -ItemType Directory -Force models, runtime
 Invoke-WebRequest https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip -OutFile models\speech.zip
@@ -126,7 +128,7 @@ After completing setup and downloading the models:
 
 The script creates `dist\Jarvis` with an executable, Python dependencies, Ollama runtime, models, and example configuration. It does not copy your personal `config.json` or `history.log`; the recipient configures their own apps and microphone. It refuses to overwrite an existing output folder. The result is several gigabytes; model and runtime sizes vary. Windows SmartScreen or antivirus software may warn about an unsigned executable. CPU speed, GPU acceleration, and driver support vary across PCs.
 
-To build a separate copy without overwriting an existing one, use `.\build-portable.ps1 -Name Jarvis-updated`. If your Python 3.13 environment is elsewhere, pass its executable with `-PythonPath`. Copy your existing `config.json` and, if desired, `history.log` into the new folder to carry them over.
+To build a separate copy without overwriting an existing one, use `.\build-portable.ps1 -Name Jarvis-updated`. If your Python environments are elsewhere, pass their executables with `-PythonPath` and `-GazePythonPath`. Source runs expect the EyeTrax environment at `.venv-eyetrax`. Copy your existing `config.json` and, if desired, `history.log` into the new folder to carry them over.
 
 ## Tests
 

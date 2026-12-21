@@ -1,6 +1,9 @@
+import json
 import math
 import os
 import queue
+import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -14,6 +17,7 @@ class GazeTracker:
         self.lock = threading.Lock()
         self.samples = deque(maxlen=6)
         self.worker = None
+        self.process = None
         self.generation = 0
 
     def start(self, model, width, height):
@@ -21,11 +25,24 @@ class GazeTracker:
             return False
         if not Path(model).is_file():
             raise RuntimeError("The eye-tracking model is missing. See the setup instructions.")
+        if width <= 0 or height <= 0:
+            raise RuntimeError("The primary display dimensions are invalid.")
+        if getattr(sys, "frozen", False):
+            executable = Path(sys.executable).parent / "runtime" / "eyetrax" / "eyetrax.exe"
+            command = [str(executable)]
+        else:
+            root = Path(__file__).resolve().parent.parent
+            executable = root / ".venv-eyetrax" / "Scripts" / "python.exe"
+            command = [str(executable), str(root / "eyetrax_worker.py")]
+        if not executable.is_file():
+            raise RuntimeError("The EyeTrax runtime is missing. See the setup instructions.")
+        command.extend(["--model", str(model), "--width", str(width), "--height", str(height),
+                        "--parent", str(os.getpid())])
         self.stop_event.clear()
         with self.lock:
             self.samples.clear()
             self.generation += 1
-        self.worker = threading.Thread(target=self._run, args=(str(model), width, height), daemon=True)
+        self.worker = threading.Thread(target=self._run, args=(command, width, height), daemon=True)
         self.worker.start()
         return True
 
@@ -34,6 +51,9 @@ class GazeTracker:
         with self.lock:
             self.samples.clear()
             self.generation += 1
+            process = self.process
+            if process is not None and process.poll() is None:
+                process.terminate()
 
     def snapshot(self):
         with self.lock:
@@ -54,64 +74,60 @@ class GazeTracker:
         with self.lock:
             return not self.stop_event.is_set() and self.generation == generation
 
-    def _run(self, model, width, height):
-        camera = None
-        tracker = None
+    def _run(self, command, width, height):
+        process = None
+        diagnostics = deque(maxlen=20)
+        reported_error = False
         try:
-            import cv2
-            from eyeGestures import EyeGestures_v4
-
-            os.environ["EYEGESTURES_FACE_LANDMARKER_MODEL"] = model
-            tracker = EyeGestures_v4()
-            camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-            if not camera.isOpened():
-                raise RuntimeError("Cannot open the default camera for eye tracking.")
-            self.events.put(("status", "Follow the calibration dot with your eyes."))
-            state = None
-            while not self.stop_event.is_set():
-                ok, frame = camera.read()
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       text=True, encoding="utf-8", errors="replace",
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            with self.lock:
+                self.process = process
+                if self.stop_event.is_set():
+                    process.terminate()
+            stderr_reader = threading.Thread(target=lambda: diagnostics.extend(process.stderr),
+                                             daemon=True)
+            stderr_reader.start()
+            for line in process.stdout:
                 if self.stop_event.is_set():
                     break
-                if not ok:
-                    raise RuntimeError("The camera stopped providing frames.")
-                point, calibrating, target = tracker.step(frame, width, height)
-                if self.stop_event.is_set():
-                    break
-                now = time.monotonic()
-                if point is None or calibrating is None:
+                message = json.loads(line)
+                kind, value = message["kind"], message["value"]
+                if kind in ("lost", "calibration", "error"):
                     with self.lock:
                         self.samples.clear()
-                    if state != "lost":
-                        state = "lost"
-                        self.events.put(("lost", "Face not detected; face the camera."))
-                    continue
-                if calibrating:
-                    if state != "calibration":
-                        state = "calibration"
-                        self.events.put(("status", "Follow the calibration dot with your eyes."))
-                    with self.lock:
-                        self.samples.clear()
-                    self.events.put(("calibration", (target[0] / width, target[1] / height)))
-                else:
-                    if state != "point":
-                        state = "point"
-                        self.events.put(("status", "Eye tracking ready. Look at a control and say click."))
-                    x, y = float(point[0]), float(point[1])
+                if kind == "point":
+                    x, y = map(float, value)
                     if not (math.isfinite(x) and math.isfinite(y) and 0 <= x < width and 0 <= y < height):
                         with self.lock:
                             self.samples.clear()
-                        state = "lost"
                         self.events.put(("lost", "Gaze is unavailable; face the camera."))
                         continue
                     with self.lock:
-                        self.samples.append((now, x, y))
-                    self.events.put(("point", (x / width, y / height)))
+                        self.samples.append((time.monotonic(), x, y))
+                    value = (x / width, y / height)
+                if kind not in ("status", "lost", "calibration", "point", "error"):
+                    raise ValueError(f"Unknown EyeTrax event: {kind}")
+                if kind == "error":
+                    reported_error = True
+                self.events.put((kind, value))
+            exit_code = process.wait()
+            stderr_reader.join(timeout=2)
+            if not self.stop_event.is_set() and not reported_error:
+                detail = "".join(diagnostics).strip()
+                raise RuntimeError(f"EyeTrax stopped unexpectedly (exit {exit_code}). {detail}")
         except Exception as exc:
-            self.events.put(("error", f"{type(exc).__name__}: {exc}"))
+            if not self.stop_event.is_set():
+                self.events.put(("error", f"{type(exc).__name__}: {exc}"))
         finally:
-            if camera is not None:
-                camera.release()
-            if tracker is not None:
-                tracker.finder.face_landmarker.close()
+            if process is not None:
+                if process.poll() is None:
+                    process.terminate()
+                process.wait()
+                process.stdout.close()
+                process.stderr.close()
+            with self.lock:
+                self.process = None
             self.stop()
             self.events.put(("done", ""))
