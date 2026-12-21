@@ -49,6 +49,7 @@ class Speech:
         self.samples = queue.Queue(maxsize=80)
         self.collecting = threading.Event()
         self.stream = None
+        self.on_utterance = None
 
     def __enter__(self):
         def callback(indata, frames, timing, status):
@@ -133,6 +134,8 @@ class Speech:
                         self.collecting.clear()
                         if on_processing:
                             on_processing()
+                        if self.on_utterance:
+                            self.on_utterance()
                         text = self.transcribe(chunks)
                         chunks.clear()
                         if text or self.stop.is_set():
@@ -143,6 +146,8 @@ class Speech:
                 self.collecting.clear()
                 if on_processing and chunks:
                     on_processing()
+                if self.on_utterance and chunks:
+                    self.on_utterance()
                 return self.transcribe(chunks)
             return ""
         finally:

@@ -14,6 +14,7 @@ import uiautomation as auto
 from .audio import Speech, resolve_microphone
 from .browser import PageUnavailable, capture_page, find_matches, invoke_match
 from .hotkeys import DEFAULT_CONTINUOUS_SHORTCUT, DEFAULT_LISTENING_SHORTCUT, parse_listening_shortcut
+from .gaze_target import find_gaze_target, invoke_gaze_target
 from .intent import Intent, application_request, interpret, normalized, verify_transcript, website_request
 from .server import LocalServer
 from .visual import capture_visual, find_visual_matches, invoke_visual_match
@@ -119,6 +120,8 @@ class Assistant:
         self.continuous = threading.Event()
         self.mode_changed = threading.Event()
         self.shortcut_requested = False
+        self.gaze = None
+        self.gaze_snapshot = None
 
     def record(self, speaker, message):
         timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -205,6 +208,15 @@ class Assistant:
                     status("Loading command speech model...")
                     with Speech(path, config["wake_phrase"], self.stop_event, device=device,
                                 whisper_path=ROOT / "models" / "faster-whisper-small.en") as speech:
+                        def capture_gaze():
+                            self.gaze_snapshot = None
+                            if self.gaze is not None:
+                                try:
+                                    point, generation = self.gaze.snapshot()
+                                    self.gaze_snapshot = (capture_visual(), point, generation, "")
+                                except (RuntimeError, comtypes.COMError) as exc:
+                                    self.gaze_snapshot = (None, None, None, str(exc) or "Cannot inspect gaze target.")
+                        speech.on_utterance = capture_gaze
                         self.listen_loop(config, speech, server.port, status, speak, shortcut_enabled=True)
         except Exception as exc:
             self.events.put(("error", f"{type(exc).__name__}: {exc}"))
@@ -387,6 +399,28 @@ class Assistant:
                     else:
                         launch(config["apps"][intent.app])
                     speak(f"Launch requested for {intent.app}.")
+                elif intent.action == "gaze_click":
+                    if self.gaze_snapshot is None:
+                        raise RuntimeError("Enable and calibrate eye tracking before saying click.")
+                    gaze_page, gaze_point, gaze_generation, gaze_error = self.gaze_snapshot
+                    if gaze_page is None:
+                        raise RuntimeError(gaze_error)
+                    selected = find_gaze_target(gaze_page, gaze_point, self.stop_event)
+                    if selected is None or self.stop_event.is_set():
+                        continue
+                    self.phase("confirmation")
+                    speak(f"Activate {selected.name}? Say confirm or cancel.")
+                    status("Waiting for confirmation.")
+                    answer = speech.listen(timeout=8)
+                    if self.stop_event.is_set():
+                        break
+                    if answer.strip().lower() not in ("confirm", "yes confirm"):
+                        speak("Cancelled.")
+                        continue
+                    if self.gaze is None or not self.gaze.is_current(gaze_generation):
+                        raise RuntimeError("Eye tracking was stopped; nothing was clicked.")
+                    if invoke_gaze_target(gaze_page, selected, self.stop_event):
+                        speak(f"Activation requested for {selected.name}.")
                 elif intent.action in ("new_tab", "open_chrome_tab"):
                     if "chrome" not in config["apps"]:
                         raise RuntimeError("Configure Chrome before opening a tab.")

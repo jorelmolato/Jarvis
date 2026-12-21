@@ -5,3 +5,4 @@ psutil==7.0.0
 PySide6-Essentials==6.12.1
 kokoro-onnx==0.6.1
 faster-whisper==1.2.1
+eyeGestures==4.0.0

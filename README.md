@@ -27,6 +27,7 @@ Click **Start listening**, say **"hey jarvis"**, pause for "Yes?", and then say 
 - "Click Avengers" (on the active Chrome page; use the visible link or button label)
 - "Click Library" (in the foreground Steam window; confirm before the mouse click)
 - "Click Settings" (in another foreground application, if the text is visible)
+- "Click" (with eye tracking calibrated; look at a control and confirm)
 - "Type in hello world" (first click an editable text field; Jarvis types without confirmation)
 
 Website commands open the spoken domain using HTTPS in Chrome, normally in a new tab. Say "dot" between domain labels. Only domains are supported, not paths, searches, ports, or other URL schemes. When speech recognition splits a domain label into multiple words, Jarvis reads the combined domain back and asks for confirmation before opening it. Chrome determines which profile handles the request.
@@ -40,6 +41,12 @@ For page navigation, select the configured Chrome window and its intended tab fi
 Page navigation uses Windows accessibility, not screenshots or Playwright. Chrome must expose its page contents and the site must provide usable accessible links or buttons; custom controls, videos, games, hidden or off-screen items, and some sites may not work. Jarvis requests Chrome accessibility support, which may affect browser performance. If the page cannot be identified, try enabling accessibility for the tab at `chrome://accessibility`, then select the original tab and retry. The main-window or tray text-command buttons cannot capture Chrome if another window has taken focus; use the hotkey while Chrome is active. Opening the panel may briefly pause while Windows accessibility is queried.
 
 For other foreground applications, voice commands such as **"click settings"** use Windows' local text recognition. Chrome uses this as a fallback when its accessible page is unavailable or has no matching item. Keep the application visible and in the foreground through confirmation. Jarvis confirms every visual click and rechecks the text and window before clicking, but recognition can mistake text or click text that is not a button. It may fail with obscured or protected windows, large windows, unusual scaling, or unsupported display languages. Visual clicking requires an installed Windows OCR language and does not work from the text-command panel. Screenshots are processed locally in memory; no screenshots or recognized screen text are saved.
+
+### Experimental eye tracking
+
+Click **Start eye tracking** to turn on the default webcam, then follow the gold calibration dot with your eyes. After calibration, select an application on the primary display, look at its control, and say **"click"** while voice listening is active. The small gold marker shows the estimated gaze position; Jarvis announces the target and requires confirmation. Click **Stop eye tracking** to turn off the camera. Eye tracking uses [EyeGestures](https://github.com/NativeSensors/EyeGestures) (GPL-3.0); it runs locally and camera frames are not intentionally saved.
+
+Gaze tracking is approximate and experimental: lighting, glasses, head movement, and calibration can cause incorrect targets. Jarvis prefers an accessible button, link, menu item, or tab under the estimated point; otherwise it may offer nearby recognized text, which might not be an actionable control. It refuses ambiguous or stale estimates and rechecks the target before activation, but **confirmation does not guarantee correctness**. Inspect the announced target before confirming. Tracking currently supports the primary display and default camera only, and is unavailable from the text-command panel. Calibration must be repeated after restarting tracking.
 
 To dictate using the text panel, select the field before opening it. Jarvis hides the panel and attempts to restore the original window, then rechecks the field before typing. If focus changed or Windows cannot restore it, Jarvis refuses rather than typing elsewhere.
 
@@ -102,6 +109,7 @@ Download the [official Ollama v0.40.22 standalone Windows archive](https://githu
 .\.venv\Scripts\python.exe -m jarvis.setup_model
 .\.venv\Scripts\python.exe -m jarvis.setup_whisper
 .\setup-voice.ps1
+.\setup-gaze.ps1
 .\.venv\Scripts\python.exe -m jarvis.app
 ```
 

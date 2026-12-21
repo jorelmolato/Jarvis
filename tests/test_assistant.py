@@ -261,6 +261,32 @@ class AssistantTests(unittest.TestCase):
         invoke.assert_not_called()
         self.assertIn("Cancelled.", self.spoken)
 
+    @patch("jarvis.app.invoke_gaze_target", return_value=True)
+    @patch("jarvis.app.find_gaze_target")
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_gaze_click_uses_snapshot_and_requires_confirmation(self, focused, find, invoke):
+        page = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\example.exe")
+        selected = VisualMatch("Library", (10, 10, 100, 30))
+        find.return_value = selected
+        self.assistant.gaze = unittest.mock.Mock()
+        self.assistant.gaze.is_current.return_value = True
+        self.assistant.gaze_snapshot = (page, (50, 20), 1, "")
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click", "cancel"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        invoke.assert_not_called()
+        self.assistant.stop_event.clear()
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click", "confirm"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        find.assert_called_with(page, (50, 20), self.assistant.stop_event)
+        invoke.assert_called_once_with(page, selected, self.assistant.stop_event)
+        invoke.reset_mock()
+        self.assistant.stop_event.clear()
+        self.assistant.gaze.is_current.return_value = False
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click", "confirm"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        invoke.assert_not_called()
+        self.assertIn("Eye tracking was stopped; nothing was clicked.", self.spoken)
+
     @patch("jarvis.app.invoke_visual_match", return_value=True)
     @patch("jarvis.app.find_visual_matches")
     @patch("jarvis.app.capture_visual")

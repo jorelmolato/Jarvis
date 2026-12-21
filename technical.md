@@ -154,6 +154,8 @@ In text mode the Chrome page must be captured before the panel takes focus. If c
 
 For foreground applications other than configured Chrome, voice clicks use local Windows OCR. Chrome also uses OCR as a fallback when its accessible page is unavailable or contains no matching item. Jarvis matches recognized words, asks for confirmation for every visual click, then checks the window and recognized text again before sending a mouse click. Text recognition cannot establish whether a label is an actionable control, and other windows or display scaling can interfere. This path does not support the text-command panel. Screen images and recognized text remain in memory. See [jarvis/visual.py](jarvis/visual.py).
 
+Experimental gaze clicks use EyeGestures 4.0.0 with the default camera and primary display after explicit activation and calibration. Jarvis samples gaze at the end of the spoken utterance, requires recent stable samples, then prefers an accessible invokable control at that point or a single nearby OCR word. All gaze clicks require spoken confirmation and a target/window recheck. Camera frames remain in memory; the model and EyeGestures source are included in the portable distribution. See [jarvis/gaze.py](jarvis/gaze.py) and [jarvis/gaze_target.py](jarvis/gaze_target.py).
+
 ### Typing into a focused field
 
 Dictation has additional checks:
