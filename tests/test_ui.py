@@ -131,6 +131,18 @@ class DesktopTests(unittest.TestCase):
         self.window.poll()
         self.assertEqual(self.window.heard.text(), "Last heard: go to disney plus dot com")
 
+    def test_eye_tracking_is_opt_in_and_stop_releases_it(self):
+        self.assertIsNone(self.window.gaze.worker)
+        with patch.object(self.window.gaze, "start", return_value=True) as start:
+            self.window.toggle_gaze()
+            start.assert_called_once()
+            self.assertEqual(self.window.gaze_button.text(), "Stop eye tracking")
+        self.window.gaze.worker = Mock()
+        self.window.gaze.worker.is_alive.return_value = True
+        self.window.toggle_gaze()
+        self.assertTrue(self.window.gaze.stop_event.is_set())
+        self.window.gaze.worker.is_alive.return_value = False
+
     def test_listening_shortcut_starts_or_requests_a_command(self):
         with patch.object(self.window, "start_listening") as start, \
              patch.object(self.window.assistant, "request_command", return_value=True) as request, \

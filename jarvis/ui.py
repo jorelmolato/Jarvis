@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
 from .app import Assistant, ROOT, load_config, save_config
 from .audio import microphones
 from .browser import capture_page
+from .gaze import GazeTracker
+from .gaze_overlay import GazeOverlay
 from .hotkeys import DEFAULT_CONTINUOUS_SHORTCUT, DEFAULT_LISTENING_SHORTCUT, parse_listening_shortcut
 from .overlay import Overlays
 from .single_instance import InstanceLock
@@ -143,6 +145,9 @@ class MainWindow(QMainWindow):
         self.config = config
         self.speech_path = speech_path
         self.assistant = Assistant()
+        self.gaze = GazeTracker()
+        self.assistant.gaze = self.gaze
+        self.gaze_overlay = None
         self.text_commands = TextCommands()
         self.text_target = (None, "Select an editable field before opening the command panel.")
         self.text_page = (None, "Select the configured Chrome window before opening the command panel.")
@@ -214,6 +219,10 @@ class MainWindow(QMainWindow):
         text_button = QPushButton("Text command")
         text_button.clicked.connect(self.open_command_panel)
         controls.addWidget(text_button)
+        self.gaze_button = QPushButton("Start eye tracking")
+        self.gaze_button.setToolTip("Uses EyeTrax with the default camera.")
+        self.gaze_button.clicked.connect(self.toggle_gaze)
+        controls.addWidget(self.gaze_button)
         controls.addStretch()
         outer.addLayout(controls)
         self.tabs = QTabWidget()
@@ -555,9 +564,55 @@ class MainWindow(QMainWindow):
                                         else "Stopped. Microphone is off.")
         except queue.Empty:
             pass
+        self.poll_gaze()
         self.poll_text()
+
+    def toggle_gaze(self):
+        if self.gaze.worker and self.gaze.worker.is_alive():
+            self.gaze.stop()
+            self.gaze_button.setEnabled(False)
+            self.status.setText("Stopping EyeTrax eye tracking...")
+            return
+        screen = self.application.primaryScreen()
+        if screen is None:
+            self.show_error("No primary display is available for eye tracking.")
+            return
+        geometry = screen.geometry()
+        ratio = screen.devicePixelRatio()
+        try:
+            if self.gaze.start(ROOT / "models" / "face_landmarker.task",
+                               round(geometry.width() * ratio), round(geometry.height() * ratio)):
+                self.gaze_overlay = GazeOverlay(screen)
+                self.gaze_button.setText("Stop eye tracking")
+                self.status.setText("Starting camera and EyeTrax eye tracking...")
+        except (OSError, RuntimeError) as exc:
+            self.show_error(str(exc))
+
+    def poll_gaze(self):
+        try:
+            while True:
+                kind, value = self.gaze.events.get_nowait()
+                if kind in ("calibration", "point") and self.gaze_overlay and not self.quitting:
+                    self.gaze_overlay.update_point(value, kind == "calibration")
+                elif kind == "status":
+                    self.status.setText(value)
+                elif kind == "lost":
+                    if self.gaze_overlay:
+                        self.gaze_overlay.hide()
+                    self.status.setText(value)
+                elif kind == "error":
+                    self.show_error("Eye tracking: " + value)
+                elif kind == "done":
+                    if self.gaze_overlay:
+                        self.gaze_overlay.close()
+                        self.gaze_overlay = None
+                    self.gaze_button.setText("Start eye tracking")
+                    self.gaze_button.setEnabled(True)
+        except queue.Empty:
+            pass
         if (self.quitting and (not self.assistant.worker or not self.assistant.worker.is_alive())
-                and (not self.text_commands.worker or not self.text_commands.worker.is_alive())):
+                and (not self.text_commands.worker or not self.text_commands.worker.is_alive())
+                and (not self.gaze.worker or not self.gaze.worker.is_alive())):
             self.timer.stop()
             self.overlays.close()
             self.tray.hide()
@@ -701,6 +756,9 @@ class MainWindow(QMainWindow):
     def exit_app(self):
         if not self.quitting:
             self.quitting = True
+            self.gaze.stop()
+            if self.gaze_overlay:
+                self.gaze_overlay.close()
             self.hide()
             self.text_commands.stop()
             self.command_panel.hide()

@@ -29,6 +29,7 @@ Click **Start listening**, say **"hey jarvis"**, pause for "Yes?", and then say 
 - "Click Avengers" (on the active Chrome page; use the visible link or button label)
 - "Click Library" (in the foreground Steam window; confirm before the mouse click)
 - "Click Settings" (in another foreground application, if the text is visible)
+- "Click" (with eye tracking calibrated; look at a control and confirm)
 - "Type in hello world" (first click an editable text field; Jarvis types without confirmation)
 
 Website commands open the spoken domain using HTTPS in Chrome, normally in a new tab. Say "dot" between domain labels. Only domains are supported, not paths, searches, ports, or other URL schemes. When speech recognition splits a domain label into multiple words, Jarvis reads the combined domain back and asks for confirmation before opening it. Chrome determines which profile handles the request.
@@ -42,6 +43,12 @@ For page navigation, select the configured Chrome window and its intended tab fi
 Page navigation uses Windows accessibility, not screenshots or Playwright. Chrome must expose its page contents and the site must provide usable accessible links or buttons; custom controls, videos, games, hidden or off-screen items, and some sites may not work. Jarvis requests Chrome accessibility support, which may affect browser performance. If the page cannot be identified, try enabling accessibility for the tab at `chrome://accessibility`, then select the original tab and retry. The main-window or tray text-command buttons cannot capture Chrome if another window has taken focus; use the hotkey while Chrome is active. Opening the panel may briefly pause while Windows accessibility is queried.
 
 For other foreground applications, voice commands such as **"click settings"** use Windows' local text recognition. Chrome uses this as a fallback when its accessible page is unavailable or has no matching item. Keep the application visible and in the foreground through confirmation. Jarvis confirms every visual click and rechecks the text and window before clicking, but recognition can mistake text or click text that is not a button. It may fail with obscured or protected windows, large windows, unusual scaling, or unsupported display languages. Visual clicking requires an installed Windows OCR language and does not work from the text-command panel. Screenshots are processed locally in memory; no screenshots or recognized screen text are saved.
+
+### Experimental eye tracking
+
+Click **Start eye tracking** to turn on the default webcam, then follow the bright white dot with your eyes through calibration and a four-point accuracy check. The status shows average and worst errors as percentages of the screen diagonal and warns when the average exceeds 5% or the worst exceeds 10%; these are approximate indicators, not guarantees. For best results, use soft, even lighting, avoid glare, keep your head still, and recalibrate after moving. Afterward, select an application on the primary display, look at its control, and say **"click"** while voice listening is active. The small gold marker shows a smoothed estimate; the click uses recent raw samples, so its target can differ from the marker. If several nearby targets are found, choose a numbered item, then confirm. Click **Stop eye tracking** to turn off the camera. Eye tracking uses [EyeTrax](https://github.com/ck-zhang/EyeTrax) (MIT) in a separate local process; camera frames are not intentionally saved or sent over the network.
+
+Gaze tracking is approximate and experimental: lighting, glasses, head movement, and calibration can cause incorrect targets. Jarvis prefers accessible buttons, links, menu items, and tabs near the estimated point; otherwise it may offer nearby recognized text, which might not be an actionable control. It refuses unstable or stale estimates and rechecks the target before activation, but **confirmation does not guarantee correctness**. Inspect the announced target before confirming. Tracking currently supports the primary display and default camera only, and is unavailable from the text-command panel. Calibration must be repeated after restarting tracking.
 
 To dictate using the text panel, select the field before opening it. Jarvis hides the panel and attempts to restore the original window, then rechecks the field before typing. If focus changed or Windows cannot restore it, Jarvis refuses rather than typing elsewhere.
 
@@ -86,11 +93,13 @@ The assistant never executes model-generated shell commands. It can launch insta
 
 ## Setup on another Windows machine
 
-Install 64-bit Python 3.13 and enable microphone permission for desktop apps. Kokoro's current dependency does not support Python 3.14. In PowerShell, from this directory:
+Install 64-bit Python 3.13 and Python 3.12 and enable microphone permission for desktop apps. Kokoro's current dependency does not support Python 3.14; EyeTrax requires a separate Python 3.12 environment because its NumPy requirement conflicts with Kokoro. In PowerShell, from this directory:
 
 ```powershell
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+py -3.12 -m venv .venv-eyetrax
+.\.venv-eyetrax\Scripts\python.exe -m pip install -r requirements-eyetrax.txt
 if (-not (Test-Path config.json)) { Copy-Item config.example.json config.json }
 New-Item -ItemType Directory -Force models, runtime
 Invoke-WebRequest https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip -OutFile models\speech.zip
@@ -104,6 +113,7 @@ Download the [official Ollama v0.40.22 standalone Windows archive](https://githu
 .\.venv\Scripts\python.exe -m jarvis.setup_model
 .\.venv\Scripts\python.exe -m jarvis.setup_whisper
 .\setup-voice.ps1
+.\setup-gaze.ps1
 .\.venv\Scripts\python.exe -m jarvis.app
 ```
 
@@ -120,7 +130,7 @@ After completing setup and downloading the models:
 
 The script creates `dist\Jarvis` with an executable, Python dependencies, Ollama runtime, models, and example configuration. It does not copy your personal `config.json` or `history.log`; the recipient configures their own apps and microphone. It refuses to overwrite an existing output folder. The result is several gigabytes; model and runtime sizes vary. Windows SmartScreen or antivirus software may warn about an unsigned executable. CPU speed, GPU acceleration, and driver support vary across PCs.
 
-To build a separate copy without overwriting an existing one, use `.\build-portable.ps1 -Name Jarvis-updated`. If your Python 3.13 environment is elsewhere, pass its executable with `-PythonPath`. Copy your existing `config.json` and, if desired, `history.log` into the new folder to carry them over.
+To build a separate copy without overwriting an existing one, use `.\build-portable.ps1 -Name Jarvis-updated`. If your Python environments are elsewhere, pass their executables with `-PythonPath` and `-GazePythonPath`. Source runs expect the EyeTrax environment at `.venv-eyetrax`. Copy your existing `config.json` and, if desired, `history.log` into the new folder to carry them over.
 
 ## Tests
 

@@ -110,6 +110,8 @@ def verify_transcript(intent, transcript):
             raise ValueError("The website was not clearly heard; please repeat the request.")
     if intent.action == "page_click" and page_request(transcript, ()) != intent.text:
         raise ValueError("The page target was not clearly specified.")
+    if intent.action == "gaze_click" and normalized(transcript) not in ("click", "please click"):
+        raise ValueError("The gaze click was not clearly specified.")
 
 
 def parse_intent(value, app_names):
@@ -130,6 +132,8 @@ def parse_intent(value, app_names):
 
 
 def interpret(transcript, app_names, model, port):
+    if normalized(transcript) in ("click", "please click"):
+        return Intent("gaze_click")
     text = dictation_request(transcript)
     if text is not None:
         return Intent("dictate", text=text)

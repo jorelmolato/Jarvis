@@ -4,6 +4,12 @@ from jarvis.intent import Intent, interpret, page_request, parse_intent, verify_
 
 
 class IntentTests(unittest.TestCase):
+    def test_bare_click_is_a_verified_gaze_command(self):
+        self.assertEqual(interpret("please click", {}, "unused", 1), Intent("gaze_click"))
+        verify_transcript(Intent("gaze_click"), "click")
+        with self.assertRaises(ValueError):
+            verify_transcript(Intent("gaze_click"), "do not click")
+
     def test_page_requests_preserve_app_and_website_commands(self):
         self.assertEqual(page_request("click on Avengers that's already on my screen", {"chrome"}),
                          "avengers")

@@ -1,5 +1,6 @@
 .venv/
 .venv-kokoro/
+.venv-eyetrax/
 __pycache__/
 models/
 runtime/
