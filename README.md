@@ -1,6 +1,6 @@
 # Jarvis
 
-A Windows voice assistant using local speech recognition and a local language model. It can open apps listed in Windows AppsFolder, open Chrome tabs and websites, activate accessible controls on the active Chrome page, and dictate into accessible text fields. Its dark desktop interface includes a system tray icon, settings, and a blue command overlay.
+A Windows voice assistant using local speech recognition and a local language model. It can open apps listed in Windows AppsFolder, open Chrome tabs and websites, click recognizable text in the active application, activate accessible controls on the active Chrome page, and dictate into accessible text fields. Its dark desktop interface includes a system tray icon, settings, and a blue command overlay.
 
 Vosk detects the wake phrase and speech endpoints; faster-whisper's English small model transcribes commands and spoken replies locally on the CPU. Transcription can take a little time after you stop speaking.
 
@@ -25,6 +25,8 @@ Click **Start listening**, say **"hey jarvis"**, pause for "Yes?", and then say 
 - "Open Chrome and a new tab"
 - "Go to disney plus dot com"
 - "Click Avengers" (on the active Chrome page; use the visible link or button label)
+- "Click Library" (in the foreground Steam window; confirm before the mouse click)
+- "Click Settings" (in another foreground application, if the text is visible)
 - "Type in hello world" (first click an editable text field; Jarvis types without confirmation)
 
 Website commands open the spoken domain using HTTPS in Chrome, normally in a new tab. Say "dot" between domain labels. Only domains are supported, not paths, searches, ports, or other URL schemes. When speech recognition splits a domain label into multiple words, Jarvis reads the combined domain back and asks for confirmation before opening it. Chrome determines which profile handles the request.
@@ -36,6 +38,8 @@ To use text instead, stop voice listening and press **Ctrl+Alt+Space**, choose *
 For page navigation, select the configured Chrome window and its intended tab first. In text mode, press **Ctrl+Alt+Space** while Chrome is active, then enter `click Avengers` or `open Avengers`, using the actual accessible label of a visible link or button. Jarvis prefers exact labels, otherwise matching whole words within a label. If several match, choose a numbered item; items are ordered top-to-bottom, then left-to-right. A unique link is activated immediately, while buttons require confirmation. **Links can also purchase, submit, or have other side effects.** Check the page and your command carefully. Jarvis rechecks the window, page, and element before activation; it reports the request, not whether the site completed it.
 
 Page navigation uses Windows accessibility, not screenshots or Playwright. Chrome must expose its page contents and the site must provide usable accessible links or buttons; custom controls, videos, games, hidden or off-screen items, and some sites may not work. Jarvis requests Chrome accessibility support, which may affect browser performance. If the page cannot be identified, try enabling accessibility for the tab at `chrome://accessibility`, then select the original tab and retry. The main-window or tray text-command buttons cannot capture Chrome if another window has taken focus; use the hotkey while Chrome is active. Opening the panel may briefly pause while Windows accessibility is queried.
+
+For other foreground applications, voice commands such as **"click settings"** use Windows' local text recognition. Chrome uses this as a fallback when its accessible page is unavailable or has no matching item. Keep the application visible and in the foreground through confirmation. Jarvis confirms every visual click and rechecks the text and window before clicking, but recognition can mistake text or click text that is not a button. It may fail with obscured or protected windows, large windows, unusual scaling, or unsupported display languages. Visual clicking requires an installed Windows OCR language and does not work from the text-command panel. Screenshots are processed locally in memory; no screenshots or recognized screen text are saved.
 
 To dictate using the text panel, select the field before opening it. Jarvis hides the panel and attempts to restore the original window, then rechecks the field before typing. If focus changed or Windows cannot restore it, Jarvis refuses rather than typing elsewhere.
 

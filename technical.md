@@ -150,6 +150,8 @@ A link is activated without further confirmation after any necessary choice. A b
 
 In text mode the Chrome page must be captured before the panel takes focus. If capture fails, close the panel, select Chrome and the intended tab, then reopen the panel. Sites with inaccessible or custom controls may not work. Visibility metadata does not guarantee that an element is unobscured. See [jarvis/browser.py](jarvis/browser.py) and the `page_click` branch in [jarvis/app.py](jarvis/app.py).
 
+For foreground applications other than configured Chrome, voice clicks use local Windows OCR. Chrome also uses OCR as a fallback when its accessible page is unavailable or contains no matching item. Jarvis matches recognized words, asks for confirmation for every visual click, then checks the window and recognized text again before sending a mouse click. Text recognition cannot establish whether a label is an actionable control, and other windows or display scaling can interfere. This path does not support the text-command panel. Screen images and recognized text remain in memory. See [jarvis/visual.py](jarvis/visual.py).
+
 ### Typing into a focused field
 
 Dictation has additional checks:

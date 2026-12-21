@@ -12,10 +12,11 @@ import comtypes.client
 import uiautomation as auto
 
 from .audio import Speech, resolve_microphone
-from .browser import capture_page, find_matches, invoke_match
+from .browser import PageUnavailable, capture_page, find_matches, invoke_match
 from .hotkeys import DEFAULT_LISTENING_SHORTCUT, parse_listening_shortcut
 from .intent import Intent, application_request, interpret, normalized, verify_transcript, website_request
 from .server import LocalServer
+from .visual import capture_visual, find_visual_matches, invoke_visual_match
 from .voice import DEFAULT_VOICE, VOICES, Voice
 from .windows import dictate, find_installed_app, focused_target, launch, launch_installed_app, new_chrome_tab, open_website
 
@@ -360,20 +361,41 @@ class Assistant:
                     if open_website(config["apps"]["chrome"], intent.text, self.stop_event):
                         speak(f"Requested {intent.text} in Chrome.")
                 elif intent.action == "page_click":
-                    if "chrome" not in config["apps"]:
-                        raise RuntimeError("Configure Chrome before navigating a page.")
+                    visual = False
                     if page_snapshot is None:
-                        page = capture_page(config["apps"]["chrome"])
+                        visual_page = capture_visual()
+                        chrome_path = config["apps"].get("chrome")
+                        is_chrome = (chrome_path and
+                                     os.path.normcase(os.path.abspath(chrome_path)) ==
+                                     os.path.normcase(os.path.abspath(visual_page.executable)))
+                        if is_chrome:
+                            try:
+                                page = capture_page(chrome_path)
+                            except PageUnavailable:
+                                matches = []
+                            else:
+                                if (page.window, page.process) != (visual_page.window, visual_page.process):
+                                    raise RuntimeError("The active window changed; nothing was clicked.")
+                                matches = find_matches(page, chrome_path, panel_window,
+                                                       intent.text, self.stop_event)
+                        else:
+                            matches = []
+                        if not matches and not self.stop_event.is_set():
+                            visual = True
+                            page = visual_page
+                            matches = find_visual_matches(page, intent.text, self.stop_event)
                     else:
                         page, page_error = page_snapshot
                         if page is None:
                             raise RuntimeError(page_error)
-                    matches = find_matches(page, config["apps"]["chrome"], panel_window,
-                                           intent.text, self.stop_event)
+                        if "chrome" not in config["apps"]:
+                            raise RuntimeError("Configure Chrome before navigating a page.")
+                        matches = find_matches(page, config["apps"]["chrome"], panel_window,
+                                               intent.text, self.stop_event)
                     if self.stop_event.is_set():
                         break
                     if not matches:
-                        speak(f"No visible matching link or button found for {intent.text}.")
+                        speak(f"No visible matching {'text' if visual else 'link or button'} found for {intent.text}.")
                         continue
                     if len(matches) > 10:
                         speak("There are more than ten matching page elements. Please be more specific.")
@@ -381,7 +403,7 @@ class Assistant:
                     selected = matches[0]
                     if len(matches) > 1:
                         self.phase("command")
-                        choices = "; ".join(f"{i}. {item.name} ({'link' if item.kind == 'HyperlinkControl' else 'button'})"
+                        choices = "; ".join(f"{i}. {item.name} ({'text' if visual else 'link' if item.kind == 'HyperlinkControl' else 'button'})"
                                             for i, item in enumerate(matches, 1))
                         speak(f"Choose a page item by number, or cancel. "
                               f"Items are ordered top to bottom, then left to right: {choices}")
@@ -400,9 +422,9 @@ class Assistant:
                             speak("Cancelled: no valid page item was selected.")
                             continue
                         selected = matches[choice - 1]
-                    if selected.kind != "HyperlinkControl":
+                    if visual or selected.kind != "HyperlinkControl":
                         self.phase("confirmation")
-                        speak(f"Activate button {selected.name}? Say confirm or cancel.")
+                        speak(f"{'Click visible text' if visual else 'Activate button'} {selected.name}? Say confirm or cancel.")
                         status("Waiting for confirmation.")
                         answer = speech.listen(timeout=8)
                         if self.stop_event.is_set():
@@ -410,7 +432,10 @@ class Assistant:
                         if answer.strip().lower() not in ("confirm", "yes confirm"):
                             speak("Cancelled.")
                             continue
-                    if invoke_match(page, config["apps"]["chrome"], panel_window, selected, self.stop_event):
+                    activated = (invoke_visual_match(page, selected, self.stop_event) if visual
+                                 else invoke_match(page, config["apps"]["chrome"], panel_window,
+                                                   selected, self.stop_event))
+                    if activated:
                         speak(f"Activation requested for {selected.name}.")
                 elif intent.action == "dictate":
                     if target is None:

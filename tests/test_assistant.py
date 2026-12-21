@@ -5,8 +5,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from jarvis.app import Assistant, HistoryError
-from jarvis.browser import BrowserPage, PageMatch
+from jarvis.browser import BrowserPage, PageMatch, PageUnavailable
 from jarvis.intent import Intent
+from jarvis.visual import VisualWindow, VisualMatch
 from jarvis.windows import Target
 
 
@@ -186,6 +187,94 @@ class AssistantTests(unittest.TestCase):
                                    page_snapshot=(page, ""))
         invoke.assert_not_called()
         self.assertIn("Cancelled.", self.spoken)
+
+    @patch("jarvis.app.invoke_visual_match", return_value=True)
+    @patch("jarvis.app.find_visual_matches")
+    @patch("jarvis.app.capture_visual")
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_application_visual_click_always_requires_confirmation(self, focused, capture, find, invoke):
+        page = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\example.exe")
+        match = VisualMatch("LIBRARY", (10, 10, 100, 30))
+        capture.return_value = page
+        find.return_value = [match]
+        self.config["apps"] = {}
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click library", "cancel"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        invoke.assert_not_called()
+        self.assistant.stop_event.clear()
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click library", "confirm"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        invoke.assert_called_once_with(page, match, self.assistant.stop_event)
+
+    @patch("jarvis.app.invoke_visual_match", return_value=True)
+    @patch("jarvis.app.find_visual_matches")
+    @patch("jarvis.app.find_matches")
+    @patch("jarvis.app.capture_page")
+    @patch("jarvis.app.capture_visual")
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_chrome_uses_visual_fallback_only_when_page_has_no_match(
+        self, focused, capture, capture_page, find_page, find_visual, invoke_visual
+    ):
+        visual_page = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\chrome.exe")
+        page = BrowserPage(10, 20, (30,))
+        capture.return_value = visual_page
+        capture_page.return_value = page
+        find_page.return_value = []
+        match = VisualMatch("Library", (10, 10, 100, 30))
+        find_visual.return_value = [match]
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click library", "confirm"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        find_page.assert_called_once()
+        invoke_visual.assert_called_once_with(visual_page, match, self.assistant.stop_event)
+
+    @patch("jarvis.app.invoke_visual_match", return_value=True)
+    @patch("jarvis.app.find_visual_matches")
+    @patch("jarvis.app.capture_page", side_effect=PageUnavailable("No page"))
+    @patch("jarvis.app.capture_visual")
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_chrome_without_accessible_page_can_use_visual_click(
+        self, focused, capture, capture_page, find_visual, invoke_visual
+    ):
+        page = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\chrome.exe")
+        capture.return_value = page
+        match = VisualMatch("Library", (10, 10, 100, 30))
+        find_visual.return_value = [match]
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click library", "confirm"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        invoke_visual.assert_called_once_with(page, match, self.assistant.stop_event)
+
+    @patch("jarvis.app.find_visual_matches")
+    @patch("jarvis.app.find_matches")
+    @patch("jarvis.app.capture_page")
+    @patch("jarvis.app.capture_visual")
+    @patch("jarvis.app.focused_target", return_value=None)
+    @patch("jarvis.app.invoke_match", return_value=True)
+    def test_chrome_page_match_keeps_existing_accessible_behavior(
+        self, invoke, focused, capture, capture_page, find_page, find_visual
+    ):
+        page = BrowserPage(10, 20, (30,))
+        capture.return_value = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\chrome.exe")
+        capture_page.return_value = page
+        link = PageMatch((1,), "Library", "HyperlinkControl")
+        find_page.return_value = [link]
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click library"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        invoke.assert_called_once()
+        find_visual.assert_not_called()
+
+    @patch("jarvis.app.find_visual_matches")
+    @patch("jarvis.app.find_matches", side_effect=PageUnavailable("Page changed"))
+    @patch("jarvis.app.capture_page", return_value=BrowserPage(10, 20, (30,)))
+    @patch("jarvis.app.capture_visual")
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_chrome_page_failure_after_capture_does_not_fall_back(
+        self, focused, capture, capture_page, find_page, find_visual
+    ):
+        capture.return_value = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\chrome.exe")
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click library"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        find_visual.assert_not_called()
+        self.assertIn("Page changed", self.spoken)
 
     @patch("jarvis.app.invoke_match", return_value=True)
     @patch("jarvis.app.find_matches")
