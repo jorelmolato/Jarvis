@@ -10,6 +10,8 @@ For a detailed explanation of the command flow, see [technical.md](technical.md)
 
 For the portable build, double-click `Jarvis.exe` inside the `Jarvis` folder. Copy the **whole folder**, including `_internal`, `runtime`, and `models`, to another 64-bit Windows 10 or 11 computer; Python and an internet connection are not needed to run it. Do not copy a personal `config.json` if you want the new computer to start with default settings.
 
+Only one Jarvis instance can run per Windows session, including source and portable launches. If Jarvis is already running, check the system tray rather than starting it again.
+
 When running from source, double-click `start.cmd`, or run from PowerShell in this directory:
 
 ```powershell

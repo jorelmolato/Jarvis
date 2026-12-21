@@ -21,6 +21,7 @@ from .audio import microphones
 from .browser import capture_page
 from .hotkeys import DEFAULT_CONTINUOUS_SHORTCUT, DEFAULT_LISTENING_SHORTCUT, parse_listening_shortcut
 from .overlay import Overlays
+from .single_instance import InstanceLock
 from .text_commands import TextCommands
 from .voice import DEFAULT_VOICE, VOICES
 from .windows import focused_target
@@ -724,14 +725,26 @@ def main():
     application.setQuitOnLastWindowClosed(False)
     application.setStyle("Fusion")
     application.setStyleSheet(STYLE)
+    instance = InstanceLock()
     try:
-        config, speech_path = load_config()
-    except (OSError, RuntimeError, ValueError) as exc:
-        QMessageBox.critical(None, "Jarvis setup", str(exc))
-        return 1
-    window = MainWindow(application, config, speech_path)
-    window.show()
-    return application.exec()
+        try:
+            acquired = instance.acquire()
+        except OSError as exc:
+            QMessageBox.critical(None, "Jarvis", f"Cannot verify whether Jarvis is already running: {exc}")
+            return 1
+        if not acquired:
+            QMessageBox.information(None, "Jarvis", "Jarvis is already running. Check the system tray.")
+            return 0
+        try:
+            config, speech_path = load_config()
+        except (OSError, RuntimeError, ValueError) as exc:
+            QMessageBox.critical(None, "Jarvis setup", str(exc))
+            return 1
+        window = MainWindow(application, config, speech_path)
+        window.show()
+        return application.exec()
+    finally:
+        instance.close()
 
 
 if __name__ == "__main__":
