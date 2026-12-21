@@ -78,6 +78,8 @@ class GazeTracker:
         process = None
         diagnostics = deque(maxlen=20)
         reported_error = False
+        display_point = None
+        last_point_time = None
         try:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        text=True, encoding="utf-8", errors="replace",
@@ -97,16 +99,29 @@ class GazeTracker:
                 if kind in ("lost", "calibration", "error"):
                     with self.lock:
                         self.samples.clear()
+                    display_point = None
+                    last_point_time = None
                 if kind == "point":
                     x, y = map(float, value)
                     if not (math.isfinite(x) and math.isfinite(y) and 0 <= x < width and 0 <= y < height):
                         with self.lock:
                             self.samples.clear()
+                        display_point = None
+                        last_point_time = None
                         self.events.put(("lost", "Gaze is unavailable; face the camera."))
                         continue
+                    now = time.monotonic()
                     with self.lock:
-                        self.samples.append((time.monotonic(), x, y))
-                    value = (x / width, y / height)
+                        self.samples.append((now, x, y))
+                    if display_point is None or now - last_point_time > 0.5:
+                        display_point = (x, y)
+                    else:
+                        distance = math.hypot(x - display_point[0], y - display_point[1])
+                        alpha = 0.75 if distance > 60 else 0.2
+                        display_point = (display_point[0] + alpha * (x - display_point[0]),
+                                         display_point[1] + alpha * (y - display_point[1]))
+                    last_point_time = now
+                    value = (display_point[0] / width, display_point[1] / height)
                 if kind not in ("status", "lost", "calibration", "point", "error"):
                     raise ValueError(f"Unknown EyeTrax event: {kind}")
                 if kind == "error":

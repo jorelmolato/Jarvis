@@ -34,4 +34,4 @@ class GazeOverlay(QWidget):
         else:
             painter.setBrush(QColor("#FFC857"))
             painter.setPen(QPen(QColor("#202020"), 1))
-            painter.drawEllipse(QPointF(x, max(4, y - 18)), 4, 4)
+            painter.drawEllipse(QPointF(x, y), 4, 4)

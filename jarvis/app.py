@@ -29,6 +29,16 @@ class HistoryError(Exception):
     pass
 
 
+def choice_number(answer):
+    numbers = {"one": 1, "first": 1, "two": 2, "second": 2,
+               "three": 3, "third": 3, "four": 4, "fourth": 4,
+               "five": 5, "fifth": 5, "six": 6, "sixth": 6,
+               "seven": 7, "seventh": 7, "eight": 8, "eighth": 8,
+               "nine": 9, "ninth": 9, "ten": 10, "tenth": 10}
+    answer = re.sub(r"^(?:option|number) ", "", normalized(answer))
+    return int(answer) if answer.isascii() and answer.isdigit() else numbers.get(answer, 0)
+
+
 def validate_config(config):
     if not isinstance(config, dict):
         raise ValueError("The configuration must be a JSON object.")
@@ -405,9 +415,30 @@ class Assistant:
                     gaze_page, gaze_point, gaze_generation, gaze_error = self.gaze_snapshot
                     if gaze_page is None:
                         raise RuntimeError(gaze_error)
-                    selected = find_gaze_target(gaze_page, gaze_point, self.stop_event)
-                    if selected is None or self.stop_event.is_set():
+                    matches = find_gaze_target(gaze_page, gaze_point, self.stop_event)
+                    if self.stop_event.is_set():
                         continue
+                    if not matches:
+                        speak("No visible control or text found near your gaze.")
+                        continue
+                    if len(matches) > 10:
+                        speak("There are more than ten targets near your gaze. Please look more precisely.")
+                        continue
+                    selected = matches[0]
+                    if len(matches) > 1:
+                        self.phase("command")
+                        choices = "; ".join(f"{i}. {item.name}" for i, item in enumerate(matches, 1))
+                        speak("Choose a gaze target by number, or cancel. "
+                              f"Items are ordered top to bottom, then left to right: {choices}")
+                        status("Choose a gaze target.")
+                        answer = speech.listen(timeout=12)
+                        if self.stop_event.is_set():
+                            break
+                        choice = choice_number(answer)
+                        if not 1 <= choice <= len(matches):
+                            speak("Cancelled: no valid gaze target was selected.")
+                            continue
+                        selected = matches[choice - 1]
                     self.phase("confirmation")
                     speak(f"Activate {selected.name}? Say confirm or cancel.")
                     status("Waiting for confirmation.")
@@ -493,16 +524,10 @@ class Assistant:
                         speak(f"Choose a page item by number, or cancel. "
                               f"Items are ordered top to bottom, then left to right: {choices}")
                         status("Choose a page item.")
-                        answer = normalized(speech.listen(timeout=12))
+                        answer = speech.listen(timeout=12)
                         if self.stop_event.is_set():
                             break
-                        numbers = {"one": 1, "first": 1, "two": 2, "second": 2,
-                                   "three": 3, "third": 3, "four": 4, "fourth": 4,
-                                   "five": 5, "fifth": 5, "six": 6, "sixth": 6,
-                                   "seven": 7, "seventh": 7, "eight": 8, "eighth": 8,
-                                   "nine": 9, "ninth": 9, "ten": 10, "tenth": 10}
-                        answer = re.sub(r"^(?:option|number) ", "", answer)
-                        choice = int(answer) if answer.isascii() and answer.isdigit() else numbers.get(answer, 0)
+                        choice = choice_number(answer)
                         if not 1 <= choice <= len(matches):
                             speak("Cancelled: no valid page item was selected.")
                             continue

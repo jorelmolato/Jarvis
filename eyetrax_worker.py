@@ -42,15 +42,12 @@ def calibration_points(width, height):
             for row, col in order]
 
 
-def calibrate(camera, estimator, width, height):
-    import numpy as np
-
-    features, targets = [], []
-    emit("status", "Follow each calibration dot and keep your face visible.")
-    for x, y in calibration_points(width, height):
+def collect_points(camera, estimator, points, width, height):
+    samples = []
+    for x, y in points:
         emit("calibration", [x / width, y / height])
         started = time.monotonic()
-        count = 0
+        features = []
         while True:
             ok, frame = camera.read()
             if not ok:
@@ -60,13 +57,41 @@ def calibrate(camera, estimator, width, height):
                 feature, blink = estimator.extract_features(frame)
                 if feature is not None and not blink:
                     features.append(feature)
-                    targets.append([x, y])
-                    count += 1
-            if elapsed >= 1.8 and count >= 5:
+            if elapsed >= 1.8 and len(features) >= 5:
                 break
             if elapsed >= 5:
                 raise RuntimeError("Not enough eye samples for calibration. Face the camera and try again.")
+        samples.append(features)
+    return samples
+
+
+def calibrate(camera, estimator, width, height):
+    import numpy as np
+
+    points = calibration_points(width, height)
+    emit("status", "Follow each calibration dot and keep your face visible.")
+    samples = collect_points(camera, estimator, points, width, height)
+    features = [feature for group in samples for feature in group]
+    targets = [point for point, group in zip(points, samples) for _ in group]
     estimator.train(np.asarray(features), np.asarray(targets))
+
+    validation = [(round(width * x), round(height * y))
+                  for x, y in ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75))]
+    emit("status", "Checking calibration. Keep looking at each dot.")
+    samples = collect_points(camera, estimator, validation, width, height)
+    errors = []
+    for point, group in zip(validation, samples):
+        predictions = np.asarray(estimator.predict(group), dtype=float)
+        if predictions.shape != (len(group), 2) or not np.isfinite(predictions).all():
+            raise RuntimeError("Eye tracking could not validate the calibration.")
+        estimate = np.median(predictions, axis=0)
+        errors.append(float(np.linalg.norm(estimate - point)))
+    diagonal = float(np.hypot(width, height))
+    average, worst = 100 * np.mean(errors) / diagonal, 100 * max(errors) / diagonal
+    result = f"Calibration check: average error {average:.1f}%, worst {worst:.1f}% of screen diagonal."
+    if average > 5 or worst > 10:
+        result += " Accuracy may be poor; check lighting and recalibrate."
+    return result
 
 
 def run(model, width, height, check=False):
@@ -90,8 +115,8 @@ def run(model, width, height, check=False):
         camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
         if not camera.isOpened():
             raise RuntimeError("Cannot open the default camera for eye tracking.")
-        calibrate(camera, estimator, width, height)
-        emit("status", "Eye tracking ready. Look at a control and say click.")
+        result = calibrate(camera, estimator, width, height)
+        emit("status", result + " Look at a control and say click.")
         lost = False
         while True:
             ok, frame = camera.read()

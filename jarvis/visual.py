@@ -177,16 +177,16 @@ def find_visual_matches(page, target, stop):
 
 
 @_physical_coordinates()
-def find_gaze_match(page, point, stop):
+def find_gaze_matches(page, point, stop):
     if not _check(page, stop):
-        return None
+        return []
     x, y = point
     left, top, right, bottom = page.bounds
     if not (left <= x < right and top <= y < bottom):
         raise RuntimeError("The gaze point is outside the active window.")
     lines = _recognize(page.bounds)
     if not _check(page, stop):
-        return None
+        return []
     matches = []
     for line in lines:
         for word in line:
@@ -196,9 +196,7 @@ def find_gaze_match(page, point, stop):
             dy = max(y1 - (y - top), 0, (y - top) - y2)
             if dx * dx + dy * dy <= 60 * 60:
                 matches.append(VisualMatch(word["text"], (x1, y1, x2, y2)))
-    if len(matches) != 1:
-        raise RuntimeError("Could not identify one text target near your gaze; nothing was clicked.")
-    return matches[0]
+    return sorted(matches, key=lambda match: (match.bounds[1], match.bounds[0]))
 
 
 @_physical_coordinates()
