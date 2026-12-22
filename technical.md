@@ -116,6 +116,8 @@ Jarvis does not trust the model's JSON merely because it was generated. `parse_i
 
 `verify_transcript` then checks the proposed action against the original text. For example, a launch needs a recognized action word and the configured app name; a new-tab request needs both `new` and `tab`; and dictation needs a typing word plus the proposed text. Certain detectable negations and cancellation words are rejected. Direct website and page-item intents are also checked against the transcript.
 
+For a voice command that is unsupported, unclear, or fails these checks, Jarvis can make a separate Qwen request with instructions and examples for interpreting misheard action words. A proposed click, launch, or tab action can be offered as a suggestion. The user must confirm it before dispatch, and normal target selection and confirmation still apply. Page and app targets must appear in the original transcript; dictated text and website addresses are never recovered this way. Detectable negated or cancelled requests are rejected. Text commands do not offer speech corrections. The model can still fail to recognize a request or propose the wrong action; confirmation is not proof of intent.
+
 These are safeguards, not perfect natural-language understanding. Jarvis may reject reasonable wording, misunderstand speech, or report that an action is unsupported.
 
 ## 7. Executing predefined actions

@@ -79,7 +79,8 @@ class TextCommands:
                     if not self.assistant.stop_event.is_set():
                         self.assistant.listen_loop(config, self.speech, server.port, status, speak,
                                                    target_snapshot=target_snapshot, refocus=refocus,
-                                                   page_snapshot=page_snapshot, panel_window=panel_window)
+                                                   page_snapshot=page_snapshot, panel_window=panel_window,
+                                                   speech_correction=False)
         except Exception as exc:
             self.events.put(("text_error", f"{type(exc).__name__}: {exc}"))
         finally:

@@ -15,7 +15,8 @@ from .audio import Speech, resolve_microphone
 from .browser import PageUnavailable, capture_page, find_matches, invoke_match
 from .hotkeys import DEFAULT_CONTINUOUS_SHORTCUT, DEFAULT_LISTENING_SHORTCUT, parse_listening_shortcut
 from .gaze_target import find_gaze_target, invoke_gaze_target
-from .intent import Intent, application_request, interpret, normalized, verify_transcript, website_request
+from .intent import (Intent, application_request, describe_suggestion, interpret, normalized,
+                     suggest_intent, verify_transcript, website_request)
 from .server import LocalServer
 from .visual import capture_visual, find_visual_matches, invoke_visual_match
 from .voice import DEFAULT_VOICE, VOICES, Voice
@@ -241,7 +242,7 @@ class Assistant:
             self.events.put(("done", ""))
 
     def listen_loop(self, config, speech, port, status, speak, *, target_snapshot=None, refocus=None,
-                    page_snapshot=None, panel_window=None, shortcut_enabled=False):
+                    page_snapshot=None, panel_window=None, shortcut_enabled=False, speech_correction=True):
         speak_response = speak
 
         def speak(message):
@@ -318,6 +319,7 @@ class Assistant:
             if not transcript:
                 speak("I did not hear a request.")
                 continue
+            command_gaze_snapshot = self.gaze_snapshot
             if normalized(transcript) in ("stop", "stop listening", "go to sleep"):
                 self.record("You", transcript)
                 self.events.put(("heard", transcript))
@@ -349,7 +351,20 @@ class Assistant:
                     try:
                         intent = (Intent("launch", app=app_name) if installed_app is not None
                                   else interpret(transcript, config["apps"], config["ollama_model"], port))
-                        results.put((True, intent))
+                        inferred = False
+                        try:
+                            verify_transcript(intent, transcript)
+                            needs_suggestion = intent.action in ("unsupported", "clarify")
+                        except ValueError:
+                            needs_suggestion = True
+                        if (speech_correction and needs_suggestion and not is_dictation
+                                and not re.search(r"\.|\bdot\b", transcript, re.IGNORECASE)):
+                            verify_transcript(Intent("unsupported"), transcript)
+                            proposal = suggest_intent(transcript, config["apps"], config["ollama_model"], port)
+                            if proposal.action not in ("unsupported", "clarify"):
+                                intent = proposal
+                                inferred = True
+                        results.put((True, (intent, inferred)))
                     except Exception as exc:
                         results.put((False, exc))
 
@@ -364,16 +379,28 @@ class Assistant:
                     break
                 if not ok:
                     raise result
-                intent = result
+                intent, inferred = result
                 website_source = transcript
                 website_recovered = False
-                try:
-                    verify_transcript(intent, transcript)
-                except ValueError:
-                    verify_transcript(Intent("unsupported"), transcript)
-                    if not re.search(r"\.|\bdot\b", transcript, re.IGNORECASE):
-                        raise
-                    intent = Intent("clarify")
+                if inferred:
+                    suggestion = describe_suggestion(intent, transcript)
+                    self.phase("confirmation")
+                    speak(f"Did you mean {suggestion}? Say confirm or cancel.")
+                    status(f"Confirm suggested action: {suggestion}")
+                    answer = speech.listen(timeout=8)
+                    if self.stop_event.is_set():
+                        break
+                    if answer.strip().lower() not in ("confirm", "yes confirm"):
+                        speak("Cancelled.")
+                        continue
+                else:
+                    try:
+                        verify_transcript(intent, transcript)
+                    except ValueError:
+                        verify_transcript(Intent("unsupported"), transcript)
+                        if not re.search(r"\.|\bdot\b", transcript, re.IGNORECASE):
+                            raise
+                        intent = Intent("clarify")
                 if intent.action in ("unsupported", "clarify") and re.search(
                     r"\.|\bdot\b", transcript, re.IGNORECASE
                 ):
@@ -410,9 +437,9 @@ class Assistant:
                         launch(config["apps"][intent.app])
                     speak(f"Launch requested for {intent.app}.")
                 elif intent.action == "gaze_click":
-                    if self.gaze_snapshot is None:
+                    if command_gaze_snapshot is None:
                         raise RuntimeError("Enable and calibrate eye tracking before saying click.")
-                    gaze_page, gaze_point, gaze_generation, gaze_error = self.gaze_snapshot
+                    gaze_page, gaze_point, gaze_generation, gaze_error = command_gaze_snapshot
                     if gaze_page is None:
                         raise RuntimeError(gaze_error)
                     matches = find_gaze_target(gaze_page, gaze_point, self.stop_event)

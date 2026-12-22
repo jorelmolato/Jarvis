@@ -34,6 +34,9 @@ class AssistantTests(unittest.TestCase):
                        "apps": {"chrome": "C:\\chrome.exe"}, "dictation_fields": []}
         self.target = Target(123, (1, 2), "Message")
         self.spoken = []
+        patcher = patch("jarvis.app.suggest_intent", return_value=Intent("unsupported"))
+        self.suggest = patcher.start()
+        self.addCleanup(patcher.stop)
 
     @patch("jarvis.app.focused_target", return_value=None)
     @patch("jarvis.app.interpret", return_value=Intent("unsupported"))
@@ -286,6 +289,67 @@ class AssistantTests(unittest.TestCase):
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
         invoke.assert_not_called()
         self.assertIn("Eye tracking was stopped; nothing was clicked.", self.spoken)
+
+    @patch("jarvis.app.invoke_gaze_target", return_value=True)
+    @patch("jarvis.app.find_gaze_target")
+    @patch("jarvis.app.interpret", return_value=Intent("unsupported"))
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_misheard_click_requires_both_command_and_target_confirmation(self, focused, interpret, find, invoke):
+        self.suggest.return_value = Intent("gaze_click")
+        page = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\example.exe")
+        selected = VisualMatch("Library", (10, 10, 100, 30))
+        find.return_value = [selected]
+        self.assistant.gaze = unittest.mock.Mock()
+        self.assistant.gaze.is_current.return_value = True
+        self.assistant.gaze_snapshot = (page, (50, 20), 1, "")
+        for answers in (["hey jarvis", "glick", "cancel"],
+                        ["hey jarvis", "glick", "confirm", "cancel"]):
+            with self.subTest(answers=answers):
+                self.assistant.stop_event.clear()
+                speech = FakeSpeech(self.assistant.stop_event, answers)
+                self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+                invoke.assert_not_called()
+        self.assistant.stop_event.clear()
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "glick", "confirm", "confirm"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        invoke.assert_called_once_with(page, selected, self.assistant.stop_event)
+        self.assertIn("Did you mean click the control you are looking at? Say confirm or cancel.", self.spoken)
+
+    @patch("jarvis.app.invoke_gaze_target", return_value=True)
+    @patch("jarvis.app.find_gaze_target")
+    @patch("jarvis.app.interpret", return_value=Intent("unsupported"))
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_suggestion_confirmation_does_not_replace_command_gaze(self, focused, interpret, find, invoke):
+        self.suggest.return_value = Intent("gaze_click")
+        page = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\example.exe")
+        selected = VisualMatch("Library", (10, 10, 100, 30))
+        find.return_value = [selected]
+        self.assistant.gaze = unittest.mock.Mock()
+        self.assistant.gaze.is_current.return_value = True
+        self.assistant.gaze_snapshot = (page, (50, 20), 1, "")
+        assistant = self.assistant
+
+        class ChangingGazeSpeech(FakeSpeech):
+            def listen(self, **kwargs):
+                answer = super().listen(**kwargs)
+                if answer == "confirm":
+                    assistant.gaze_snapshot = (page, (300, 300), 1, "")
+                return answer
+
+        speech = ChangingGazeSpeech(self.assistant.stop_event,
+                                    ["hey jarvis", "glick", "confirm", "confirm"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        find.assert_called_once_with(page, (50, 20), self.assistant.stop_event)
+        invoke.assert_called_once()
+
+    @patch("jarvis.app.interpret", return_value=Intent("gaze_click"))
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_speech_correction_does_not_apply_to_text_commands(self, focused, interpret):
+        speech = FakeSpeech(self.assistant.stop_event, ["text", "glick"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append,
+                                   speech_correction=False)
+        self.assertIn("The gaze click was not clearly specified.", self.spoken)
+        self.assertFalse(any(message.startswith("Did you mean") for message in self.spoken))
 
     @patch("jarvis.app.invoke_gaze_target", return_value=True)
     @patch("jarvis.app.find_gaze_target")

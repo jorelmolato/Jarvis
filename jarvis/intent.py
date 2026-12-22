@@ -114,6 +114,25 @@ def verify_transcript(intent, transcript):
         raise ValueError("The gaze click was not clearly specified.")
 
 
+def describe_suggestion(intent, transcript):
+    verify_transcript(Intent("unsupported"), transcript)
+    if re.search(r"\b(?:type|write|dictate)\b|\.|\bdot\b", transcript, re.IGNORECASE):
+        raise ValueError("Please repeat the request without changing dictated text or a website.")
+    heard = " " + normalized(transcript) + " "
+    if intent.action == "gaze_click":
+        return "click the control you are looking at"
+    if intent.action == "page_click" and normalized(intent.text):
+        if " " + normalized(intent.text) + " " in heard:
+            return f"click {intent.text}"
+    if intent.action == "launch" and " " + normalized(intent.app) + " " in heard:
+        return f"open {intent.app}"
+    if intent.action == "new_tab":
+        return "open a new tab"
+    if intent.action == "open_chrome_tab" and " chrome " in heard:
+        return "open Chrome and a new tab"
+    raise ValueError("The suggested action or target was not clearly heard; please repeat the request.")
+
+
 def parse_intent(value, app_names):
     if not isinstance(value, dict) or set(value) - {"action", "app", "text"}:
         raise ValueError("The local model returned an invalid response.")
@@ -124,8 +143,10 @@ def parse_intent(value, app_names):
         raise ValueError("The local model returned invalid action fields.")
     if action == "launch" and app in app_names and not text:
         return Intent(action, app=app)
-    if action in ("new_tab", "open_chrome_tab", "unsupported", "clarify") and not app and not text:
+    if action in ("new_tab", "open_chrome_tab", "gaze_click", "unsupported", "clarify") and not app and not text:
         return Intent(action)
+    if action == "page_click" and not app and text.strip() and len(text) <= 160:
+        return Intent(action, text=text.strip())
     if action == "dictate" and not app and text.strip() and len(text) <= 500:
         return Intent(action, text=text.strip())
     raise ValueError("The local model returned an unsupported or incomplete action.")
@@ -159,6 +180,31 @@ def interpret(transcript, app_names, model, port):
         ("type hello world", {"action": "dictate", "text": "hello world"}),
         ("delete my files", {"action": "unsupported"}),
     ]
+    return query_model(transcript, app_names, model, port, prompt, examples)
+
+
+def suggest_intent(transcript, app_names, model, port):
+    prompt = (
+        "You interpret speech for a computer voice assistant. Speech recognition can mishear action words. "
+        "Infer the most likely supported action, but use clarify if uncertain or negated and unsupported "
+        "if the action is not supported. Return only one JSON object. "
+        "Allowed actions: gaze_click, page_click, launch, new_tab, open_chrome_tab, clarify, unsupported. "
+        "A bare click is gaze_click. For page_click include text with the item name exactly as heard. "
+        "For launch include app from the configured apps. For other actions include no fields. "
+        "Never invent a target, app, website, or dictated text. Do not infer dictation or websites. "
+        "Configured apps: " + json.dumps(sorted(app_names)) + "."
+    )
+    examples = [
+        ("glick", {"action": "gaze_click"}),
+        ("cluck settings", {"action": "page_click", "text": "settings"}),
+        ("new tap", {"action": "new_tab"}),
+        ("do not click", {"action": "clarify"}),
+        ("delete my files", {"action": "unsupported"}),
+    ]
+    return query_model(transcript, app_names, model, port, prompt, examples)
+
+
+def query_model(transcript, app_names, model, port, prompt, examples):
     messages = [{"role": "system", "content": prompt}]
     for request_text, result in examples:
         messages.extend([

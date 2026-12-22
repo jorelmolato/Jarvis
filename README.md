@@ -6,6 +6,24 @@ Vosk detects the wake phrase and speech endpoints; faster-whisper's English smal
 
 For a detailed explanation of the command flow, see [technical.md](technical.md).
 
+## System requirements and performance
+
+These are rough estimates, not tested minimum requirements:
+
+| | Starting estimate | Recommended |
+| --- | --- | --- |
+| Operating system | 64-bit Windows 10 or 11 | Windows 11 |
+| Processor | Modern 4-core CPU | 6-core CPU or better |
+| Memory | 8 GB RAM | 16 GB RAM or more |
+| Storage | 8 GB free | 10 GB or more on an SSD |
+| GPU | Optional | Supported GPU with 6-8 GB VRAM |
+
+A GPU is not required: Ollama can run the language model on the CPU. Integrated GPUs typically share system RAM, and whether Ollama can use them depends on the GPU, drivers, and bundled Ollama version. If GPU acceleration is unavailable or memory is insufficient, CPU inference may be slower. An 8 GB laptop may work but can struggle when other applications are open; CPU-only performance and minimum requirements have not been benchmarked. Voice commands require a microphone supporting 16 kHz mono input; eye tracking also requires a webcam.
+
+In one local test on a Ryzen 9 5900X, 32 GB RAM, and Radeon RX 7900 XTX, a simulated "open a new tab" command took about 5.0 seconds on the first run and 2.5 seconds on each of three repeated runs. This measured generated speech transcription, Qwen classification, and response synthesis, but not microphone capture, wake-word detection, actual playback, desktop actions, or eye tracking. Results will vary with the hardware, workload, and model loading state.
+
+During a separate test, the combined sampled working set of the benchmark process and its child processes peaked at about 3.1 GiB, excluding the application UI and eye tracker. Ollama reported approximately 3.1 GiB of GPU allocation for the loaded Qwen model. Some commands use direct parsing without model inference; the GPU allocation is primarily for the loaded model rather than a new allocation per command. The measured portable folder occupied 5.67 GiB; its size can vary.
+
 ## Run
 
 For the portable build, double-click `Jarvis.exe` inside the `Jarvis` folder. Copy the **whole folder**, including `_internal`, `runtime`, and `models`, to another 64-bit Windows 10 or 11 computer; Python and an internet connection are not needed to run it. Do not copy a personal `config.json` if you want the new computer to start with default settings.
@@ -31,6 +49,8 @@ Click **Start listening**, say **"hey jarvis"**, pause for "Yes?", and then say 
 - "Click Settings" (in another foreground application, if the text is visible)
 - "Click" (with eye tracking calibrated; look at a control and confirm)
 - "Type in hello world" (first click an editable text field; Jarvis types without confirmation)
+
+For an unclear voice command, the local model may suggest a supported action even when an action word was misheard. Check the suggestion and say "confirm" or "cancel"; existing target confirmations still apply. Suggestions can be wrong or unavailable, and Jarvis does not correct dictated text or website addresses this way. Text commands do not use speech correction.
 
 Website commands open the spoken domain using HTTPS in Chrome, normally in a new tab. Say "dot" between domain labels. Only domains are supported, not paths, searches, ports, or other URL schemes. When speech recognition splits a domain label into multiple words, Jarvis reads the combined domain back and asks for confirmation before opening it. Chrome determines which profile handles the request.
 

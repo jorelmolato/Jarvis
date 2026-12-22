@@ -3,7 +3,7 @@ import threading
 import unittest
 
 from jarvis.app import ROOT, load_config
-from jarvis.intent import interpret, verify_transcript
+from jarvis.intent import describe_suggestion, interpret, suggest_intent, verify_transcript
 from jarvis.server import LocalServer
 
 
@@ -30,6 +30,15 @@ class LocalModelTests(unittest.TestCase):
                         self.assertEqual(intent.app, value)
                     elif action == "dictate":
                         self.assertEqual(intent.text.lower(), value)
+
+    def test_recovers_misheard_actions_without_changing_targets(self):
+        with LocalServer(ROOT, "qwen2.5:3b", threading.Event()) as server:
+            for transcript, expected in (("glick", "click the control you are looking at"),
+                                         ("cluck settings", "click settings"),
+                                         ("new tap", "open a new tab")):
+                with self.subTest(transcript=transcript):
+                    intent = suggest_intent(transcript, {"chrome"}, "qwen2.5:3b", server.port)
+                    self.assertEqual(describe_suggestion(intent, transcript), expected)
 
 
 if __name__ == "__main__":
