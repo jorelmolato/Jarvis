@@ -172,7 +172,7 @@ In text mode, select the target field before opening the panel. Jarvis hides the
 
 In voice mode, response text is passed to Kokoro, which synthesizes audio locally using the selected voice and volume. Kokoro is the speaker, not the speech recognizer or command interpreter. In text mode, responses, choices, and confirmations appear in the command panel.
 
-The UI receives status and phase events from the worker. The optional blue corner glow indicates phases such as command, processing, and confirmation; it does not show microphone volume. Stopping sets a shared event checked during listening and before actions, although an operation already in progress may take time to finish.
+The UI receives status and phase events from the worker. The animated waveform is decorative and does not reflect microphone activity. A pulsing, click-through translucent edge glow on each display indicates phases such as command, processing, and confirmation. The ordinary blue glow is optional; the continuous-mode gold/lavender indicator remains enabled. The glow does not blur desktop contents or show microphone volume. Stopping sets a shared event checked during listening and before actions, although an operation already in progress may take time to finish.
 
 See [jarvis/voice.py](jarvis/voice.py), [jarvis/ui.py](jarvis/ui.py), and [jarvis/overlay.py](jarvis/overlay.py).
 

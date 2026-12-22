@@ -12,7 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from jarvis.app import ROOT
-from jarvis.ui import MainWindow
+from jarvis.ui import DecorativeWave, MainWindow
 
 
 class FakeScreen(QObject):
@@ -95,14 +95,132 @@ class DesktopTests(unittest.TestCase):
             glow = overlays.windows[screen]
             self.assertTrue(glow.isVisible())
             self.assertTrue(glow.windowFlags() & Qt.WindowType.WindowTransparentForInput)
-            self.assertEqual(glow.geometry().right(), screen.geometry().right())
-            self.assertEqual(glow.geometry().bottom(), screen.geometry().bottom())
+            self.assertTrue(glow.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
+            self.assertEqual(glow.geometry(), screen.geometry())
+        first.rect = QRect(-1920, -100, 1600, 900)
+        first.geometryChanged.emit(first.rect)
+        self.assertEqual(overlays.windows[first].geometry(), first.rect)
         overlays.set_state("processing", True)
         self.assertTrue(overlays.windows[first].isVisible())
         overlays.set_state("confirmation", False)
         self.assertFalse(overlays.windows[first].isVisible())
         overlays.remove_screen(first)
         overlays.remove_screen(second)
+
+    def test_overlay_renders_all_edges_with_transparent_center(self):
+        screen = FakeScreen(QRect(0, 0, 640, 480))
+        overlays = self.window.overlays
+        overlays.add_screen(screen)
+        try:
+            overlays.set_state("command", True)
+            image = overlays.windows[screen].grab().toImage()
+            width, height = image.width(), image.height()
+            for point in ((width // 2, 1), (width // 2, height - 2),
+                          (1, height // 2), (width - 2, height // 2)):
+                with self.subTest(point=point):
+                    self.assertGreater(image.pixelColor(*point).alpha(), 0)
+            self.assertEqual(image.pixelColor(width // 2, height // 2).alpha(), 0)
+        finally:
+            overlays.remove_screen(screen)
+
+    def test_overlay_has_no_seams_where_edges_meet(self):
+        screen = FakeScreen(QRect(0, 0, 640, 480))
+        overlays = self.window.overlays
+        overlays.add_screen(screen)
+        try:
+            overlays.set_state("command", True)
+            pixmap = overlays.windows[screen].grab()
+            image = pixmap.toImage()
+            scale = pixmap.devicePixelRatio()
+            x = round(2 * scale)
+            for right in (False, True):
+                for bottom in (False, True):
+                    alphas = []
+                    for y in (48, 49, 50, 51, 52):
+                        px = image.width() - 1 - x if right else x
+                        py = round(y * scale)
+                        if bottom:
+                            py = image.height() - 1 - py
+                        alphas.append(image.pixelColor(px, py).alpha())
+                    with self.subTest(right=right, bottom=bottom):
+                        self.assertLessEqual(max(abs(a - b) for a, b in zip(alphas, alphas[1:])), 8)
+        finally:
+            overlays.remove_screen(screen)
+
+    def test_glow_is_softer_narrower_and_breathes(self):
+        screen = FakeScreen(QRect(0, 0, 640, 480))
+        overlays = self.window.overlays
+        overlays.add_screen(screen)
+        try:
+            overlays.set_state("command", True)
+            self.assertTrue(overlays.timer.isActive())
+            overlays.timer.stop()
+            glow = overlays.windows[screen]
+            pixmap = glow.grab()
+            image = pixmap.toImage()
+            scale = pixmap.devicePixelRatio()
+            midpoint = image.width() // 2
+            peak = image.pixelColor(midpoint, 0).alpha()
+            self.assertGreaterEqual(peak, 70)
+            self.assertLessEqual(peak, 74)
+            self.assertEqual(image.pixelColor(midpoint, round(52 * scale)).alpha(), 0)
+            for _ in range(25):
+                overlays.animate()
+            self.application.processEvents()
+            faded = glow.grab().toImage().pixelColor(midpoint, 0).alpha()
+            self.assertGreaterEqual(faded, peak * 0.45)
+            self.assertLessEqual(faded, peak * 0.55)
+            overlays.set_state("idle", False)
+            self.assertFalse(overlays.timer.isActive())
+            self.assertFalse(glow.isVisible())
+        finally:
+            overlays.remove_screen(screen)
+
+    def test_corner_glow_does_not_stack_edge_opacity(self):
+        screen = FakeScreen(QRect(0, 0, 640, 480))
+        overlays = self.window.overlays
+        overlays.add_screen(screen)
+        try:
+            overlays.set_state("command", True)
+            overlays.timer.stop()
+            image = overlays.windows[screen].grab().toImage()
+            for x in (0, image.width() - 1):
+                for y in (0, image.height() - 1):
+                    with self.subTest(x=x, y=y):
+                        edge = image.pixelColor(image.width() // 2, y).alpha()
+                        self.assertLessEqual(abs(image.pixelColor(x, y).alpha() - edge), 4)
+        finally:
+            overlays.remove_screen(screen)
+
+    def test_decorative_wave_animates_only_when_visible(self):
+        self.window.show()
+        self.application.processEvents()
+        wave = self.window.findChild(DecorativeWave)
+        self.assertTrue(wave.timer.isActive())
+        first = wave.grab().toImage()
+        QTest.qWait(250)
+        self.assertNotEqual(first, wave.grab().toImage())
+        self.window.settings_button.click()
+        self.application.processEvents()
+        self.assertFalse(wave.timer.isActive())
+        self.window.pages.setCurrentIndex(0)
+        self.application.processEvents()
+        self.assertTrue(wave.timer.isActive())
+        self.window.hide()
+        self.application.processEvents()
+        self.assertFalse(wave.timer.isActive())
+
+    def test_dashboard_and_settings_navigation_keeps_status_visible(self):
+        self.window.show()
+        self.assertEqual(self.window.pages.currentIndex(), 0)
+        self.window.settings_button.click()
+        self.assertEqual(self.window.pages.currentIndex(), 1)
+        self.assertTrue(self.window.status.isVisible())
+        self.assertTrue(self.window.heard.isVisible())
+        back = next(button for button in self.window.pages.currentWidget().findChildren(
+            type(self.window.settings_button)) if button.text() == "Back to assistant")
+        back.click()
+        self.assertEqual(self.window.pages.currentIndex(), 0)
 
     def test_settings_are_saved_and_disabled_while_listening(self):
         self.window.wake.setText("hello jarvis")
@@ -118,7 +236,9 @@ class DesktopTests(unittest.TestCase):
         self.window._set_running(True)
         self.assertFalse(self.window.tabs.isEnabled())
         self.assertTrue(self.window.stop_button.isEnabled())
+        self.assertEqual(self.window.activity_indicator.text(), "Listening active")
         self.window._set_running(False)
+        self.assertEqual(self.window.activity_indicator.text(), "Microphone off")
 
     def test_existing_settings_default_to_british_male_voice(self):
         self.assertEqual(self.window.voice_combo.currentData(), "bm_george")
@@ -174,12 +294,17 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.window.assistant.continuous.is_set())
         self.assertEqual(self.window.overlays.phase, "continuous")
         self.assertTrue(all(window.isVisible() for window in self.window.overlays.windows.values()))
+        self.assertTrue(self.window.overlays.timer.isActive())
+        tick = self.window.overlays.tick
+        QTest.qWait(170)
+        self.assertNotEqual(self.window.overlays.tick, tick)
         self.window.assistant.events.put(("phase", "processing"))
         self.window.poll()
         self.assertEqual(self.window.overlays.phase, "continuous_processing")
         self.window.toggle_continuous()
         self.assertFalse(self.window.assistant.continuous.is_set())
         self.assertFalse(any(window.isVisible() for window in self.window.overlays.windows.values()))
+        self.assertFalse(self.window.overlays.timer.isActive())
         self.window._set_running(False)
 
     def test_continuous_glow_colors_are_rendered(self):
@@ -190,7 +315,7 @@ class DesktopTests(unittest.TestCase):
             with self.subTest(phase=phase):
                 self.window.overlays.set_state(phase, True)
                 image = glow.grab().toImage()
-                color = image.pixelColor(glow.width() - 3, glow.height() - 3)
+                color = image.pixelColor(image.width() - 3, image.height() - 3)
                 for actual, wanted in zip((color.red(), color.green(), color.blue()), expected):
                     self.assertLessEqual(abs(actual - wanted), 2)
 
@@ -273,6 +398,7 @@ class DesktopTests(unittest.TestCase):
         self.register.assert_any_call(int(self.window.winId()), 0x4A54, 0x4001, 0x78)
         self.unregister.assert_any_call(int(self.window.winId()), 0x4A53)
         self.assertEqual(self.window.hotkey_filter.listening_id, 0x4A54)
+        self.assertIn("Listening: Alt+F9", self.window.shortcut_hint.text())
 
     def test_shortcut_conflict_and_save_failure_keep_old_registration(self):
         self.window.listening_shortcut.setKeySequence(QKeySequence("Alt+F9"))
@@ -281,6 +407,7 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(self.window.save_settings())
             save.assert_not_called()
         self.assertEqual(self.window.hotkey_filter.listening_id, 0x4A53)
+        self.assertIn("Listening: Ctrl+I", self.window.shortcut_hint.text())
         self.unregister.assert_not_called()
         self.register.return_value = True
         with patch("jarvis.ui.QMessageBox.warning"), \

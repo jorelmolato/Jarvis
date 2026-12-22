@@ -1,5 +1,6 @@
 import copy
 import ctypes
+import math
 import queue
 import sys
 from ctypes import wintypes
@@ -7,12 +8,15 @@ from ctypes import wintypes
 import comtypes
 import sounddevice as sd
 import uiautomation as auto
-from PySide6.QtCore import QAbstractNativeEventFilter, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap
+from PySide6.QtCore import QAbstractNativeEventFilter, QElapsedTimer, Qt, QTimer
+from PySide6.QtGui import (
+    QAction, QColor, QIcon, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+    QRadialGradient,
+)
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QSlider, QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem,
+    QScrollArea, QSlider, QStackedWidget, QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -30,30 +34,58 @@ from .windows import focused_target
 
 
 STYLE = """
-QWidget { background: #10141d; color: #e5e9f4; font-family: 'Segoe UI'; font-size: 13px; }
-QMainWindow { background: #10141d; }
-QLabel#title { font-size: 24px; font-weight: 700; color: #f3f6ff; }
-QLabel#subtitle, QLabel#hint { color: #a7b3ca; }
-QLabel#status { background: #1b2535; border: 1px solid #354766; border-radius: 12px;
-                padding: 15px; color: #d7e8ff; font-weight: 600; }
-QTabWidget::pane { border: 1px solid #2a3547; border-radius: 10px; background: #151c28; }
-QTabBar::tab { background: transparent; padding: 11px 20px; color: #a7b3ca; }
-QTabBar::tab:selected { color: #8bc7ff; border-bottom: 3px solid #72baff; }
-QLineEdit, QComboBox, QTableWidget { background: #202a39; color: #edf3ff;
-    border: 1px solid #43526a; border-radius: 6px; padding: 7px; selection-background-color: #356496; }
-QComboBox QAbstractItemView { background: #202a39; color: #edf3ff; selection-background-color: #356496; }
-QHeaderView::section { background: #253244; color: #c9d6eb; border: 0; padding: 7px; }
-QPushButton { background: #28374d; border: 1px solid #405776; border-radius: 8px; padding: 9px 16px; }
-QPushButton:hover { background: #354c6a; }
-QPushButton:disabled { background: #222934; color: #778398; border-color: #303b4b; }
-QPushButton#primary { background: #82c2ff; color: #10233a; border: none; font-weight: 700; }
-QPushButton#primary:hover { background: #a6d4ff; }
+QWidget { color: #e9f1fb; font-family: 'Segoe UI'; font-size: 13px; }
+QMainWindow, QWidget#commandPanel { background: #101722; }
+QWidget#header { background: rgba(36, 52, 70, 220); border-bottom: 1px solid #354358; }
+QWidget#dashboard { background: qradialgradient(cx: 0.5, cy: 0.45, radius: 0.75,
+    fx: 0.5, fy: 0.45, stop: 0 #1b2c3b, stop: 0.5 #151e2b, stop: 1 #101722); }
+QWidget#statusCard { background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1,
+    stop: 0 rgba(53, 78, 99, 205), stop: 1 rgba(30, 45, 62, 195));
+    border: 1px solid rgba(126, 164, 190, 110); border-radius: 12px; }
+QWidget#settingsPage { background: #172230; }
+QLabel { background: transparent; }
+QLabel#brand { color: #a5e8f4; font-weight: 700; letter-spacing: 2px; }
+QLabel#eyebrow { color: #8ddbe8; font-size: 10px; font-weight: 600; letter-spacing: 2px; }
+QLabel#title { font-size: 27px; font-weight: 700; color: #f3f8ff; }
+QLabel#subtitle, QLabel#hint { color: #b0bfd1; }
+QLabel#status { color: #e4f3ff; font-weight: 600; }
+QLabel#panelMessage { background: rgba(44, 63, 83, 190); border: 1px solid #3c5269;
+    border-radius: 12px; padding: 14px; color: #e4f3ff; font-weight: 600; }
+QTabWidget::pane { border: 1px solid #35465a; border-radius: 10px; background: #172230; }
+QTabBar::tab { background: transparent; padding: 11px 20px; color: #b0bfd1; }
+QTabBar::tab:selected { color: #a5e8f4; border-bottom: 2px solid #82dbea; }
+QLineEdit, QKeySequenceEdit, QComboBox, QTableWidget { background: rgba(17, 27, 41, 220); color: #edf5ff;
+    border: 1px solid #52647a; border-radius: 7px; padding: 7px; selection-background-color: #356496; }
+QLineEdit:focus, QKeySequenceEdit:focus, QComboBox:focus, QTableWidget:focus {
+    border: 1px solid #9deafa; }
+QComboBox QAbstractItemView { background: #202d3f; color: #edf5ff; selection-background-color: #356496; }
+QHeaderView::section { background: #27374a; color: #d7e4f3; border: 0; padding: 7px; }
+QPushButton { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1,
+    stop: 0 rgba(74, 101, 125, 185), stop: 1 rgba(37, 55, 75, 180));
+    border: 1px solid rgba(145, 178, 200, 125); border-radius: 9px; padding: 9px 14px; }
+QPushButton:hover { background: rgba(80, 115, 140, 215); }
+QPushButton:focus { border: 1px solid #b1f3ff; }
+QPushButton:disabled { background: #202a36; color: #8998a9; border-color: #354252; }
+QPushButton#primary { background: rgba(150, 229, 244, 225); color: #10232c;
+    border: 1px solid #96e5f4; font-weight: 700; }
+QPushButton#primary:hover { background: rgba(186, 242, 250, 235); }
+QPushButton#primary:focus { border: 1px solid #ffffff; }
+QPushButton#primary:disabled { background: #304652; color: #9baeb8; border-color: #405967; }
 QCheckBox { spacing: 8px; }
-QSlider::groove:horizontal { height: 5px; background: #43526a; border-radius: 2px; }
-QSlider::handle:horizontal { background: #82c2ff; width: 15px; margin: -5px 0; border-radius: 7px; }
-QMenu { background: #202a39; color: #edf3ff; border: 1px solid #43526a; }
+QSlider::groove:horizontal { height: 5px; background: #52647a; border-radius: 2px; }
+QSlider::handle:horizontal { background: #96e5f4; width: 15px; margin: -5px 0; border-radius: 7px; }
+QScrollArea { border: 0; background: transparent; }
+QScrollBar:vertical { background: #172230; width: 10px; margin: 0; }
+QScrollBar::handle:vertical { background: #53687e; border-radius: 5px; min-height: 24px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QScrollBar:horizontal { background: #172230; height: 10px; margin: 0; }
+QScrollBar::handle:horizontal { background: #53687e; border-radius: 5px; min-width: 24px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
+QMenu { background: #202d3f; color: #edf5ff; border: 1px solid #52647a; }
 QMenu::item { padding: 7px 26px; }
-QMenu::item:selected { background: #354c6a; }
+QMenu::item:selected { background: #374e65; }
 """
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -104,14 +136,73 @@ class HotkeyFilter(QAbstractNativeEventFilter):
         return False, 0
 
 
+class DecorativeWave(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(72)
+        self.setMaximumHeight(130)
+        self.setAccessibleName("Decorative animated waveform, not microphone audio")
+        self.setToolTip("Decorative animation; not microphone activity.")
+        self.elapsed = QElapsedTimer()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.update)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.elapsed.start()
+        self.timer.start(50)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        width, height = self.width(), self.height()
+        halo = QRadialGradient(width * 0.5, height * 0.5, max(width * 0.35, height))
+        halo.setColorAt(0, QColor(53, 166, 202, 35))
+        halo.setColorAt(1, QColor(53, 166, 202, 0))
+        painter.fillRect(self.rect(), halo)
+        gradient = QLinearGradient(0, 0, width, 0)
+        gradient.setColorAt(0, QColor(53, 201, 232, 15))
+        gradient.setColorAt(0.35, QColor(92, 228, 239, 190))
+        gradient.setColorAt(0.75, QColor(157, 133, 239, 190))
+        gradient.setColorAt(1, QColor(157, 133, 239, 15))
+        phase = self.elapsed.elapsed() * 0.0014 if self.elapsed.isValid() else 0
+        for index in range(9):
+            scale = 1.0 - index * 0.075
+            alpha = 0.9 - index * 0.065
+            path = QPainterPath()
+            for x in range(0, width + 1, 2):
+                position = x / max(width, 1)
+                envelope = math.sin(math.pi * position) ** 2
+                y = (height / 2 + math.sin(position * math.pi * 6 - phase + index * 0.12)
+                     * envelope * height * 0.38 * scale)
+                if x == 0:
+                    path.moveTo(x, y)
+                else:
+                    path.lineTo(x, y)
+            path.lineTo(width, height / 2)
+            painter.setOpacity(alpha)
+            painter.setPen(QPen(gradient, 1.2))
+            painter.drawPath(path)
+
+
 class CommandPanel(QWidget):
     def __init__(self, owner):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
         self.owner = owner
+        self.setObjectName("commandPanel")
         self.setWindowTitle("Jarvis command")
-        self.resize(500, 180)
+        self.resize(520, 230)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 20)
+        heading = QLabel("Text command")
+        heading.setObjectName("title")
+        layout.addWidget(heading)
         self.message = QLabel("Enter a command.")
+        self.message.setObjectName("panelMessage")
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
@@ -122,6 +213,7 @@ class CommandPanel(QWidget):
         layout.addWidget(self.input)
         row = QHBoxLayout()
         self.send = QPushButton("Send")
+        self.send.setObjectName("primary")
         self.send.clicked.connect(owner.submit_text)
         self.confirm = QPushButton("Confirm")
         self.confirm.clicked.connect(lambda: owner.text_answer("confirm"))
@@ -193,21 +285,48 @@ class MainWindow(QMainWindow):
     def _build_ui(self):
         container = QWidget()
         outer = QVBoxLayout(container)
-        outer.setContentsMargins(26, 24, 26, 24)
-        title = QLabel("JARVIS")
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        header = QWidget()
+        header.setObjectName("header")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(26, 10, 26, 10)
+        brand_icon = QLabel()
+        brand_icon.setPixmap(icon(False).pixmap(22, 22))
+        header_layout.addWidget(brand_icon)
+        brand = QLabel("JARVIS")
+        brand.setObjectName("brand")
+        header_layout.addWidget(brand)
+        header_layout.addStretch()
+        self.activity_indicator = QLabel("Microphone off")
+        self.activity_indicator.setObjectName("hint")
+        header_layout.addWidget(self.activity_indicator)
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.clicked.connect(lambda: self.pages.setCurrentIndex(1))
+        header_layout.addWidget(self.settings_button)
+        outer.addWidget(header)
+
+        self.pages = QStackedWidget()
+        outer.addWidget(self.pages, 1)
+        dashboard = QWidget()
+        dashboard.setObjectName("dashboard")
+        dashboard_layout = QVBoxLayout(dashboard)
+        dashboard_layout.setContentsMargins(34, 24, 34, 24)
+        dashboard_layout.setSpacing(12)
+        dashboard_layout.addStretch(3)
+        eyebrow = QLabel("PRIVATE  |  LOCAL  |  YOURS")
+        eyebrow.setObjectName("eyebrow")
+        eyebrow.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title = QLabel("How can I help?")
         title.setObjectName("title")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         subtitle = QLabel("Your private, local voice assistant")
         subtitle.setObjectName("subtitle")
-        outer.addWidget(title)
-        outer.addWidget(subtitle)
-        self.status = QLabel("Stopped. Microphone is off.")
-        self.status.setObjectName("status")
-        self.status.setWordWrap(True)
-        outer.addWidget(self.status)
-        self.heard = QLabel("Last heard: nothing yet")
-        self.heard.setObjectName("hint")
-        self.heard.setWordWrap(True)
-        outer.addWidget(self.heard)
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        dashboard_layout.addWidget(eyebrow)
+        dashboard_layout.addWidget(title)
+        dashboard_layout.addWidget(subtitle)
+        dashboard_layout.addWidget(DecorativeWave())
         controls = QHBoxLayout()
         self.start_button = QPushButton("Start listening")
         self.start_button.setObjectName("primary")
@@ -223,11 +342,54 @@ class MainWindow(QMainWindow):
         self.gaze_button.setToolTip("Uses EyeTrax with the default camera.")
         self.gaze_button.clicked.connect(self.toggle_gaze)
         controls.addWidget(self.gaze_button)
-        controls.addStretch()
-        outer.addLayout(controls)
+        dashboard_layout.addLayout(controls)
+        dashboard_layout.addStretch(1)
+        self.pages.addWidget(dashboard)
+
+        footer = QWidget()
+        footer_layout = QVBoxLayout(footer)
+        footer_layout.setContentsMargins(26, 0, 26, 20)
+        status_card = QWidget()
+        status_card.setObjectName("statusCard")
+        card_layout = QHBoxLayout(status_card)
+        card_layout.setContentsMargins(16, 13, 16, 13)
+        status_layout = QVBoxLayout()
+        status_layout.setSpacing(4)
+        self.status = QLabel("Stopped. Microphone is off.")
+        self.status.setObjectName("status")
+        self.status.setWordWrap(True)
+        status_layout.addWidget(self.status)
+        self.heard = QLabel("Last heard: nothing yet")
+        self.heard.setObjectName("hint")
+        self.heard.setWordWrap(True)
+        status_layout.addWidget(self.heard)
+        card_layout.addLayout(status_layout, 1)
+        self.shortcut_hint = QLabel()
+        self.shortcut_hint.setObjectName("hint")
+        self.shortcut_hint.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        card_layout.addWidget(self.shortcut_hint)
+        footer_layout.addWidget(status_card)
+        outer.addWidget(footer)
+
+        settings = QWidget()
+        settings_layout = QVBoxLayout(settings)
+        settings_layout.setContentsMargins(26, 20, 26, 20)
+        settings_header = QHBoxLayout()
+        settings_title = QLabel("Settings")
+        settings_title.setObjectName("title")
+        settings_header.addWidget(settings_title)
+        settings_header.addStretch()
+        back = QPushButton("Back to assistant")
+        back.clicked.connect(lambda: self.pages.setCurrentIndex(0))
+        settings_header.addWidget(back)
+        settings_layout.addLayout(settings_header)
         self.tabs = QTabWidget()
-        outer.addWidget(self.tabs, 1)
-        self.tabs.addTab(self._general_tab(), "General")
+        settings_layout.addWidget(self.tabs, 1)
+        general_scroll = QScrollArea()
+        general_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        general_scroll.setWidgetResizable(True)
+        general_scroll.setWidget(self._general_tab())
+        self.tabs.addTab(general_scroll, "General")
         self.tabs.addTab(self._apps_tab(), "Applications")
         bottom = QHBoxLayout()
         self.save_button = QPushButton("Save settings")
@@ -235,15 +397,19 @@ class MainWindow(QMainWindow):
         self.save_button.clicked.connect(self.save_settings)
         bottom.addStretch()
         bottom.addWidget(self.save_button)
-        outer.addLayout(bottom)
+        settings_layout.addLayout(bottom)
+        self.pages.addWidget(settings)
         self.setCentralWidget(container)
 
     def _general_tab(self):
         tab = QWidget()
+        tab.setObjectName("settingsPage")
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(20, 20, 20, 20)
         form = QFormLayout()
         form.setSpacing(16)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.mic_combo = QComboBox()
         mic_row = QHBoxLayout()
         mic_row.addWidget(self.mic_combo, 1)
@@ -272,7 +438,7 @@ class MainWindow(QMainWindow):
         volume_row.addWidget(self.volume_label)
         form.addRow("Voice volume", volume_row)
         layout.addLayout(form)
-        self.overlay_check = QCheckBox("Show command glow on all screens")
+        self.overlay_check = QCheckBox("Show command edge glow on all screens")
         self.start_check = QCheckBox("Start listening when Jarvis opens")
         layout.addWidget(self.overlay_check)
         layout.addWidget(self.start_check)
@@ -300,6 +466,7 @@ class MainWindow(QMainWindow):
 
     def _apps_tab(self):
         tab = QWidget()
+        tab.setObjectName("settingsPage")
         layout = QVBoxLayout(tab)
         hint = QLabel("Installed Start menu apps are discovered automatically. "
                       "Optional aliases below are also used for Chrome navigation.")
@@ -357,9 +524,15 @@ class MainWindow(QMainWindow):
         self.volume.setValue(self.config.get("voice_volume", 100))
         self.overlay_check.setChecked(self.config.get("overlay_enabled", True))
         self.start_check.setChecked(self.config.get("start_listening", False))
+        self._update_shortcut_hint()
         self.refresh_microphones()
         for name, path in self.config["apps"].items():
             self.add_row(self.apps_table, (name, path))
+
+    def _update_shortcut_hint(self):
+        listening = self.config.get("listening_shortcut", DEFAULT_LISTENING_SHORTCUT)
+        continuous = self.config.get("continuous_shortcut", DEFAULT_CONTINUOUS_SHORTCUT)
+        self.shortcut_hint.setText(f"Listening: {listening}\nContinuous: {continuous}")
 
     def refresh_microphones(self):
         selection = self.mic_combo.currentData() if self.mic_combo.count() else self.config.get("microphone")
@@ -467,6 +640,7 @@ class MainWindow(QMainWindow):
                 user32.UnregisterHotKey(int(self.winId()), self.hotkey_filter.continuous_id)
             self.hotkey_filter.continuous_id = new_continuous_id
         self.config = config
+        self._update_shortcut_hint()
         self.status.setText("Settings saved. Microphone is off.")
         return True
 
@@ -531,6 +705,7 @@ class MainWindow(QMainWindow):
     def _set_running(self, active):
         self.active = active
         self.stopping = False
+        self.activity_indicator.setText("Listening active" if active else "Microphone off")
         self.tabs.setEnabled(not active)
         self.save_button.setEnabled(not active)
         self.start_button.setEnabled(not active)
