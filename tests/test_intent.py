@@ -11,6 +11,18 @@ class IntentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_transcript(Intent("gaze_click"), "do not click")
 
+    def test_right_click_and_open_link_in_new_tab(self):
+        for text, expected in (("right click", Intent("gaze_right_click")),
+                               ("right click this button", Intent("gaze_right_click")),
+                               ("right-click Settings", Intent("page_right_click", text="settings")),
+                               ("open Library in a new tab", Intent("page_new_tab", text="library")),
+                               ("click Library in a new tab", Intent("page_new_tab", text="library"))):
+            with self.subTest(text=text):
+                self.assertEqual(interpret(text, {}, "unused", 1), expected)
+                verify_transcript(expected, text)
+        with self.assertRaises(ValueError):
+            verify_transcript(Intent("page_new_tab", text="other"), "open library in a new tab")
+
     def test_page_requests_preserve_app_and_website_commands(self):
         self.assertEqual(page_request("click on Avengers that's already on my screen", {"chrome"}),
                          "avengers")

@@ -199,8 +199,44 @@ def find_gaze_matches(page, point, stop):
     return sorted(matches, key=lambda match: (match.bounds[1], match.bounds[0]))
 
 
+def mouse_click(window, x, y, button):
+    if button not in ("left", "right", "middle"):
+        raise ValueError("Unsupported mouse button.")
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    under = user32.WindowFromPoint(wintypes.POINT(x, y))
+    if (user32.GetForegroundWindow() != window or not under
+            or user32.GetAncestor(under, 2) != window):
+        raise RuntimeError("The target is obscured; nothing was clicked.")
+    vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+    vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
+    if not (vx <= x < vx + vw and vy <= y < vy + vh) or vw < 2 or vh < 2:
+        raise RuntimeError("The target is outside the desktop; nothing was clicked.")
+    dx, dy = round((x - vx) * 65535 / (vw - 1)), round((y - vy) * 65535 / (vh - 1))
+    flags = 0x8000 | 0x4000
+    down, up = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010),
+                "middle": (0x0020, 0x0040)}[button]
+    inputs = (INPUT * 3)(
+        INPUT(type=0, mi=MOUSEINPUT(dx, dy, 0, flags | 0x0001, 0, 0)),
+        INPUT(type=0, mi=MOUSEINPUT(dx, dy, 0, flags | down, 0, 0)),
+        INPUT(type=0, mi=MOUSEINPUT(dx, dy, 0, flags | up, 0, 0)),
+    )
+    user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
+    user32.SendInput.restype = wintypes.UINT
+    sent = user32.SendInput(len(inputs), inputs, ctypes.sizeof(INPUT))
+    if sent != len(inputs):
+        if sent > 1:
+            release = (INPUT * 1)(INPUT(type=0, mi=MOUSEINPUT(dx, dy, 0, flags | up, 0, 0)))
+            if user32.SendInput(1, release, ctypes.sizeof(INPUT)) != 1:
+                raise RuntimeError("Mouse input failed and the button could not be released.")
+        raise RuntimeError("Windows did not accept the complete mouse click.")
+    return True
+
+
 @_physical_coordinates()
-def invoke_visual_match(page, selected, stop):
+def invoke_visual_match(page, selected, stop, *, button="left"):
     if not _check(page, stop):
         return False
     matches = find_visual_matches(page, selected.name, stop)
@@ -211,26 +247,6 @@ def invoke_visual_match(page, selected, stop):
     left, top, right, bottom = selected.bounds
     x = page.bounds[0] + int((left + right) / 2)
     y = page.bounds[1] + int((top + bottom) / 2)
-    user32.WindowFromPoint.argtypes = [wintypes.POINT]
-    user32.WindowFromPoint.restype = wintypes.HWND
-    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-    user32.GetAncestor.restype = wintypes.HWND
-    under = user32.WindowFromPoint(wintypes.POINT(x, y))
-    if not under or user32.GetAncestor(under, 2) != page.window or not _check(page, stop):
-        raise RuntimeError("The target is obscured; nothing was clicked.")
-    vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
-    vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
-    if not (vx <= x < vx + vw and vy <= y < vy + vh) or vw < 2 or vh < 2:
-        raise RuntimeError("The target is outside the desktop; nothing was clicked.")
-    dx, dy = round((x - vx) * 65535 / (vw - 1)), round((y - vy) * 65535 / (vh - 1))
-    flags = 0x8000 | 0x4000
-    inputs = (INPUT * 3)(
-        INPUT(type=0, mi=MOUSEINPUT(dx, dy, 0, flags | 0x0001, 0, 0)),
-        INPUT(type=0, mi=MOUSEINPUT(dx, dy, 0, flags | 0x0002, 0, 0)),
-        INPUT(type=0, mi=MOUSEINPUT(dx, dy, 0, flags | 0x0004, 0, 0)),
-    )
-    user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
-    user32.SendInput.restype = wintypes.UINT
-    if user32.SendInput(len(inputs), inputs, ctypes.sizeof(INPUT)) != len(inputs):
-        raise RuntimeError("Windows did not accept the complete mouse click.")
-    return True
+    if not _check(page, stop):
+        return False
+    return mouse_click(page.window, x, y, button)

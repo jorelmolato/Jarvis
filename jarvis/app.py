@@ -15,7 +15,7 @@ from .audio import Speech, resolve_microphone
 from .browser import PageUnavailable, capture_page, find_matches, invoke_match
 from .hotkeys import DEFAULT_CONTINUOUS_SHORTCUT, DEFAULT_LISTENING_SHORTCUT, parse_listening_shortcut
 from .gaze_target import find_gaze_target, invoke_gaze_target
-from .intent import (Intent, application_request, describe_suggestion, interpret, normalized,
+from .intent import (Intent, application_request, describe_suggestion, interpret, normalized, pointer_request,
                      suggest_intent, verify_transcript, website_request)
 from .server import LocalServer
 from .visual import capture_visual, find_visual_matches, invoke_visual_match
@@ -245,9 +245,12 @@ class Assistant:
                     page_snapshot=None, panel_window=None, shortcut_enabled=False, speech_correction=True):
         speak_response = speak
 
-        def speak(message):
+        def speak(message, *, audible=True):
             self.record("Jarvis", message)
-            speak_response(message)
+            if audible or not speech_correction:
+                speak_response(message)
+            else:
+                status(message)
 
         def capture_target():
             try:
@@ -311,7 +314,7 @@ class Assistant:
                 transcript = speech.listen(timeout=12, on_ready=ready)
             else:
                 self.phase("command")
-                speak("Yes?")
+                status("Listening for your request.")
                 if self.stop_event.is_set():
                     break
                 status("Listening for your request.")
@@ -323,7 +326,7 @@ class Assistant:
             if normalized(transcript) in ("stop", "stop listening", "go to sleep"):
                 self.record("You", transcript)
                 self.events.put(("heard", transcript))
-                speak("Stopping.")
+                speak("Stopping.", audible=False)
                 self.stop_event.set()
                 break
             if target_snapshot is not None:
@@ -343,7 +346,7 @@ class Assistant:
                 status(f"Heard: {displayed_transcript} (processing locally)")
                 results = queue.Queue(maxsize=1)
                 installed_app = None
-                app_name = application_request(transcript)
+                app_name = None if pointer_request(transcript) else application_request(transcript)
                 if app_name and normalized(app_name) not in {normalized(name) for name in config["apps"]}:
                     installed_app = find_installed_app(app_name)
 
@@ -391,7 +394,7 @@ class Assistant:
                     if self.stop_event.is_set():
                         break
                     if answer.strip().lower() not in ("confirm", "yes confirm"):
-                        speak("Cancelled.")
+                        speak("Cancelled.", audible=False)
                         continue
                 else:
                     try:
@@ -418,7 +421,7 @@ class Assistant:
                     self.record("You", answer)
                     self.events.put(("heard", answer))
                     if normalized(answer) == "cancel":
-                        speak("Cancelled.")
+                        speak("Cancelled.", audible=False)
                         continue
                     verify_transcript(Intent("unsupported"), answer)
                     website_source = "open " + answer
@@ -435,8 +438,8 @@ class Assistant:
                         launch_installed_app(installed_app)
                     else:
                         launch(config["apps"][intent.app])
-                    speak(f"Launch requested for {intent.app}.")
-                elif intent.action == "gaze_click":
+                    speak(f"Launch requested for {intent.app}.", audible=False)
+                elif intent.action in ("gaze_click", "gaze_right_click"):
                     if command_gaze_snapshot is None:
                         raise RuntimeError("Enable and calibrate eye tracking before saying click.")
                     gaze_page, gaze_point, gaze_generation, gaze_error = command_gaze_snapshot
@@ -466,25 +469,20 @@ class Assistant:
                             speak("Cancelled: no valid gaze target was selected.")
                             continue
                         selected = matches[choice - 1]
-                    self.phase("confirmation")
-                    speak(f"Activate {selected.name}? Say confirm or cancel.")
-                    status("Waiting for confirmation.")
-                    answer = speech.listen(timeout=8)
-                    if self.stop_event.is_set():
-                        break
-                    if answer.strip().lower() not in ("confirm", "yes confirm"):
-                        speak("Cancelled.")
-                        continue
                     if self.gaze is None or not self.gaze.is_current(gaze_generation):
                         raise RuntimeError("Eye tracking was stopped; nothing was clicked.")
-                    if invoke_gaze_target(gaze_page, selected, self.stop_event):
-                        speak(f"Activation requested for {selected.name}.")
+                    if intent.action == "gaze_right_click":
+                        activated = invoke_gaze_target(gaze_page, selected, self.stop_event, button="right")
+                    else:
+                        activated = invoke_gaze_target(gaze_page, selected, self.stop_event)
+                    if activated:
+                        speak(f"Activation requested for {selected.name}.", audible=False)
                 elif intent.action in ("new_tab", "open_chrome_tab"):
                     if "chrome" not in config["apps"]:
                         raise RuntimeError("Configure Chrome before opening a tab.")
                     if new_chrome_tab(config["apps"]["chrome"], self.stop_event,
                                       open_if_missing=intent.action == "open_chrome_tab"):
-                        speak("New tab shortcut sent to Chrome.")
+                        speak("New tab shortcut sent to Chrome.", audible=False)
                 elif intent.action == "navigate":
                     if "chrome" not in config["apps"]:
                         raise RuntimeError("Configure Chrome before opening a website.")
@@ -499,11 +497,11 @@ class Assistant:
                         if self.stop_event.is_set():
                             break
                         if answer.strip().lower() not in ("confirm", "yes confirm"):
-                            speak("Cancelled.")
+                            speak("Cancelled.", audible=False)
                             continue
                     if open_website(config["apps"]["chrome"], intent.text, self.stop_event):
-                        speak(f"Requested {intent.text} in Chrome.")
-                elif intent.action == "page_click":
+                        speak(f"Requested {intent.text} in Chrome.", audible=False)
+                elif intent.action in ("page_click", "page_right_click", "page_new_tab"):
                     visual = False
                     if page_snapshot is None:
                         visual_page = capture_visual()
@@ -523,7 +521,7 @@ class Assistant:
                                                        intent.text, self.stop_event)
                         else:
                             matches = []
-                        if not matches and not self.stop_event.is_set():
+                        if not matches and not self.stop_event.is_set() and intent.action != "page_new_tab":
                             visual = True
                             page = visual_page
                             matches = find_visual_matches(page, intent.text, self.stop_event)
@@ -540,6 +538,11 @@ class Assistant:
                     if not matches:
                         speak(f"No visible matching {'text' if visual else 'link or button'} found for {intent.text}.")
                         continue
+                    if intent.action == "page_new_tab":
+                        matches = [item for item in matches if item.kind == "HyperlinkControl"]
+                        if not matches:
+                            speak("No matching link can be opened in a new tab.")
+                            continue
                     if len(matches) > 10:
                         speak("There are more than ten matching page elements. Please be more specific.")
                         continue
@@ -559,21 +562,19 @@ class Assistant:
                             speak("Cancelled: no valid page item was selected.")
                             continue
                         selected = matches[choice - 1]
-                    if visual or selected.kind != "HyperlinkControl":
-                        self.phase("confirmation")
-                        speak(f"{'Click visible text' if visual else 'Activate button'} {selected.name}? Say confirm or cancel.")
-                        status("Waiting for confirmation.")
-                        answer = speech.listen(timeout=8)
-                        if self.stop_event.is_set():
-                            break
-                        if answer.strip().lower() not in ("confirm", "yes confirm"):
-                            speak("Cancelled.")
-                            continue
-                    activated = (invoke_visual_match(page, selected, self.stop_event) if visual
-                                 else invoke_match(page, config["apps"]["chrome"], panel_window,
-                                                   selected, self.stop_event))
+                    if intent.action == "page_right_click":
+                        activated = (invoke_visual_match(page, selected, self.stop_event, button="right") if visual
+                                     else invoke_match(page, config["apps"]["chrome"], panel_window,
+                                                       selected, self.stop_event, button="right"))
+                    elif intent.action == "page_new_tab":
+                        activated = invoke_match(page, config["apps"]["chrome"], panel_window,
+                                                 selected, self.stop_event, button="middle")
+                    else:
+                        activated = (invoke_visual_match(page, selected, self.stop_event) if visual
+                                     else invoke_match(page, config["apps"]["chrome"], panel_window,
+                                                       selected, self.stop_event))
                     if activated:
-                        speak(f"Activation requested for {selected.name}.")
+                        speak(f"Activation requested for {selected.name}.", audible=False)
                 elif intent.action == "dictate":
                     if target is None:
                         speak(target_error)
@@ -583,7 +584,7 @@ class Assistant:
                             speak("Cancelled: the target field was not selected in time.")
                         continue
                     if dictate(target, intent.text, self.stop_event):
-                        speak("Text input sent.")
+                        speak("Text input sent.", audible=False)
                 elif intent.action == "clarify":
                     speak("Please repeat with a specific supported action.")
                 else:

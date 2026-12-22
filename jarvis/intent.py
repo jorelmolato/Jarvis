@@ -85,6 +85,23 @@ def page_request(transcript, app_names):
     return target
 
 
+def pointer_request(transcript):
+    match = re.fullmatch(r"\s*(?:please\s+)?right[\s-]+click(?:\s+on)?(?:\s+(.+?))?\s*",
+                         transcript, re.IGNORECASE)
+    if match:
+        target = (match.group(1) or "").strip().lower()
+        if target in ("", "this", "this button", "this item"):
+            return Intent("gaze_right_click")
+        if len(target) <= 160:
+            return Intent("page_right_click", text=target)
+        return None
+    match = re.fullmatch(r"\s*(?:please\s+)?(?:open|click)(?:\s+on)?\s+(.+?)\s+in\s+a\s+new\s+tab\s*",
+                         transcript, re.IGNORECASE)
+    if match and len(match.group(1)) <= 160:
+        return Intent("page_new_tab", text=match.group(1).strip().lower())
+    return None
+
+
 def verify_transcript(intent, transcript):
     heard = " " + normalized(transcript) + " "
     if intent.action == "dictate":
@@ -112,6 +129,9 @@ def verify_transcript(intent, transcript):
         raise ValueError("The page target was not clearly specified.")
     if intent.action == "gaze_click" and normalized(transcript) not in ("click", "please click"):
         raise ValueError("The gaze click was not clearly specified.")
+    if intent.action in ("gaze_right_click", "page_right_click", "page_new_tab"):
+        if pointer_request(transcript) != intent:
+            raise ValueError("The click action or target was not clearly specified.")
 
 
 def describe_suggestion(intent, transcript):
@@ -155,6 +175,9 @@ def parse_intent(value, app_names):
 def interpret(transcript, app_names, model, port):
     if normalized(transcript) in ("click", "please click"):
         return Intent("gaze_click")
+    pointer = pointer_request(transcript)
+    if pointer is not None:
+        return pointer
     text = dictation_request(transcript)
     if text is not None:
         return Intent("dictate", text=text)

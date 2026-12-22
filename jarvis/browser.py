@@ -8,6 +8,7 @@ import psutil
 import uiautomation as auto
 
 from .intent import normalized
+from .visual import _physical_coordinates, mouse_click
 from .windows import user32
 
 
@@ -164,7 +165,15 @@ def find_matches(page, chrome_path, panel_window, target, stop):
     return sorted(exact or matches, key=lambda match: (match.top, match.left))
 
 
-def invoke_match(page, chrome_path, panel_window, selected, stop):
+@_physical_coordinates()
+def invoke_match(page, chrome_path, panel_window, selected, stop, *, button="left"):
+    if button not in ("left", "right", "middle"):
+        raise ValueError("Unsupported mouse button.")
+    if button == "middle" and selected.kind != "HyperlinkControl":
+        raise ValueError("Only links can be opened in a new tab.")
+    if button != "left" and panel_window and user32.GetForegroundWindow() == panel_window:
+        if not user32.SetForegroundWindow(page.window):
+            raise RuntimeError("Cannot return to Chrome; nothing was clicked.")
     document = _checked_document(page, chrome_path, panel_window, stop)
     if document is None:
         return False
@@ -181,6 +190,15 @@ def invoke_match(page, chrome_path, panel_window, selected, stop):
         rect = control.BoundingRectangle
         if (rect.top, rect.left) != (selected.top, selected.left):
             raise RuntimeError("The selected page element moved; nothing was clicked.")
+        if button != "left":
+            intersection = rect.intersect(document.BoundingRectangle)
+            if intersection.width() <= 0 or intersection.height() <= 0:
+                raise RuntimeError("The selected page element is not visible; nothing was clicked.")
+            if stop.is_set():
+                return False
+            x = (intersection.left + intersection.right) // 2
+            y = (intersection.top + intersection.bottom) // 2
+            return mouse_click(page.window, x, y, button)
         pattern = control.GetInvokePattern()
         if pattern is None:
             raise RuntimeError("The selected page element cannot be activated.")

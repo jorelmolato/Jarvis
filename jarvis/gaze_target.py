@@ -3,7 +3,7 @@ from ctypes import wintypes
 
 import uiautomation as auto
 
-from .visual import _check, _physical_coordinates, find_gaze_matches, invoke_visual_match
+from .visual import _check, _physical_coordinates, find_gaze_matches, invoke_visual_match, mouse_click
 from .windows import user32
 
 user32.WindowFromPoint.argtypes = [wintypes.POINT]
@@ -91,14 +91,20 @@ def find_gaze_target(page, point, stop):
 
 
 @_physical_coordinates()
-def invoke_gaze_target(page, target, stop):
+def invoke_gaze_target(page, target, stop, *, button="left"):
     if not isinstance(target, AccessibleTarget):
-        return invoke_visual_match(page, target, stop)
+        return invoke_visual_match(page, target, stop, button=button)
     if not _check(page, stop):
         return False
     _unobscured(page, target.point)
     if _accessible(target.point) != target:
         raise RuntimeError("The selected control changed; nothing was clicked.")
+    if button == "right":
+        if not _check(page, stop):
+            return False
+        return mouse_click(page.window, *target.point, button)
+    if button != "left":
+        raise ValueError("Unsupported gaze click.")
     control = auto.ControlFromPoint(*target.point)
     for _ in range(12):
         if control is None:

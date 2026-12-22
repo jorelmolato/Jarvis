@@ -99,6 +99,24 @@ class BrowserTests(unittest.TestCase):
         self.assertFalse(invoke_match(self.page, "chrome", None, match, self.stop))
         self.assertEqual(link.invocations, 0)
 
+    @patch("jarvis.browser.mouse_click", return_value=True)
+    @patch("jarvis.browser.auto.WalkControl", side_effect=walk)
+    @patch("jarvis.browser._checked_document")
+    def test_pointer_actions_recheck_element_and_allow_only_links_for_new_tab(self, checked, walk_mock, click):
+        link = Control("HyperlinkControl", "Movie", (1,), rect=(10, 10, 30, 30))
+        checked.return_value = Control("DocumentControl", children=[link])
+        match = PageMatch((1,), "Movie", "HyperlinkControl", 10, 10)
+        self.assertTrue(invoke_match(self.page, "chrome", None, match, self.stop, button="middle"))
+        click.assert_called_once_with(10, 20, 20, "middle")
+        click.reset_mock()
+        link.Name = "Changed"
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            invoke_match(self.page, "chrome", None, match, self.stop, button="right")
+        with self.assertRaisesRegex(ValueError, "Only links"):
+            invoke_match(self.page, "chrome", None, PageMatch((2,), "Button", "ButtonControl"),
+                         self.stop, button="middle")
+        click.assert_not_called()
+
     @patch("jarvis.browser._document")
     @patch("jarvis.browser._process_matches")
     @patch("jarvis.browser.user32.IsWindow", return_value=True)

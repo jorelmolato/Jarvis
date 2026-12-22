@@ -41,7 +41,7 @@ class TextCommandTests(unittest.TestCase):
     @patch("jarvis.app.invoke_match", return_value=True)
     @patch("jarvis.app.find_matches")
     @patch("jarvis.text_commands.LocalServer", FakeServer)
-    def test_typed_page_selection_and_button_confirmation(self, find, invoke):
+    def test_typed_page_selection_activates_button(self, find, invoke):
         page = BrowserPage(10, 20, (30,))
         items = [PageMatch((1,), "Movie", "HyperlinkControl"),
                  PageMatch((2,), "Movie", "ButtonControl")]
@@ -50,9 +50,6 @@ class TextCommandTests(unittest.TestCase):
         self.wait_for("text_prompt")
         invoke.assert_not_called()
         self.commands.answer("2")
-        self.wait_for("text_prompt")
-        invoke.assert_not_called()
-        self.commands.answer("confirm")
         self.wait_for("text_done")
         self.commands.worker.join()
         invoke.assert_called_once_with(page, "C:\\chrome.exe", 11, items[1],

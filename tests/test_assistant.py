@@ -212,7 +212,7 @@ class AssistantTests(unittest.TestCase):
         speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "type hello"])
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
         dictate.assert_called_once_with(self.target, "hello", self.assistant.stop_event)
-        self.assertIn("Text input sent.", self.spoken)
+        self.assertNotIn("Text input sent.", self.spoken)
 
     @patch("jarvis.app.dictate", return_value=True)
     @patch("jarvis.app.focused_target")
@@ -246,7 +246,7 @@ class AssistantTests(unittest.TestCase):
     @patch("jarvis.app.invoke_match", return_value=True)
     @patch("jarvis.app.find_matches")
     @patch("jarvis.app.focused_target", return_value=None)
-    def test_page_link_is_immediate_but_button_requires_confirmation(self, focused, find, invoke):
+    def test_page_link_and_button_are_immediate(self, focused, find, invoke):
         page = BrowserPage(10, 20, (30,))
         link = PageMatch((1,), "Movie", "HyperlinkControl")
         button = PageMatch((2,), "Movie", "ButtonControl")
@@ -258,34 +258,72 @@ class AssistantTests(unittest.TestCase):
         invoke.reset_mock()
         self.assistant.stop_event.clear()
         find.return_value = [button]
-        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click movie", "cancel"])
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click movie"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append,
+                                   page_snapshot=(page, ""))
+        invoke.assert_called_once_with(page, "C:\\chrome.exe", None, button, self.assistant.stop_event)
+        self.assertEqual(self.spoken, [])
+
+    @patch("jarvis.app.invoke_match", return_value=True)
+    @patch("jarvis.app.find_matches")
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_right_click_and_open_link_in_new_tab(self, focused, find, invoke):
+        page = BrowserPage(10, 20, (30,))
+        link = PageMatch((1,), "Library", "HyperlinkControl")
+        find.return_value = [link]
+        for request, button in (("right click library", "right"),
+                                ("open library in a new tab", "middle")):
+            with self.subTest(request=request):
+                self.assistant.stop_event.clear()
+                invoke.reset_mock()
+                speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", request])
+                self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append,
+                                           page_snapshot=(page, ""))
+                invoke.assert_called_once_with(page, "C:\\chrome.exe", None, link,
+                                               self.assistant.stop_event, button=button)
+        self.assertEqual(self.spoken, [])
+        find.return_value = [PageMatch((2,), "Library", "ButtonControl")]
+        self.assistant.stop_event.clear()
+        invoke.reset_mock()
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "open library in a new tab"])
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append,
                                    page_snapshot=(page, ""))
         invoke.assert_not_called()
-        self.assertIn("Cancelled.", self.spoken)
+        self.assertIn("No matching link can be opened in a new tab.", self.spoken)
 
     @patch("jarvis.app.invoke_gaze_target", return_value=True)
     @patch("jarvis.app.find_gaze_target")
     @patch("jarvis.app.focused_target", return_value=None)
-    def test_gaze_click_uses_snapshot_and_requires_confirmation(self, focused, find, invoke):
+    def test_right_click_this_button_uses_gaze(self, focused, find, invoke):
         page = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\example.exe")
         selected = VisualMatch("Library", (10, 10, 100, 30))
         find.return_value = [selected]
         self.assistant.gaze = unittest.mock.Mock()
         self.assistant.gaze.is_current.return_value = True
         self.assistant.gaze_snapshot = (page, (50, 20), 1, "")
-        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click", "cancel"])
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "right click this button"])
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
-        invoke.assert_not_called()
-        self.assistant.stop_event.clear()
-        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click", "confirm"])
+        invoke.assert_called_once_with(page, selected, self.assistant.stop_event, button="right")
+        self.assertEqual(self.spoken, [])
+
+    @patch("jarvis.app.invoke_gaze_target", return_value=True)
+    @patch("jarvis.app.find_gaze_target")
+    @patch("jarvis.app.focused_target", return_value=None)
+    def test_gaze_click_uses_snapshot_without_confirmation(self, focused, find, invoke):
+        page = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\example.exe")
+        selected = VisualMatch("Library", (10, 10, 100, 30))
+        find.return_value = [selected]
+        self.assistant.gaze = unittest.mock.Mock()
+        self.assistant.gaze.is_current.return_value = True
+        self.assistant.gaze_snapshot = (page, (50, 20), 1, "")
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click"])
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
         find.assert_called_with(page, (50, 20), self.assistant.stop_event)
         invoke.assert_called_once_with(page, selected, self.assistant.stop_event)
         invoke.reset_mock()
         self.assistant.stop_event.clear()
         self.assistant.gaze.is_current.return_value = False
-        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click", "confirm"])
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click"])
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
         invoke.assert_not_called()
         self.assertIn("Eye tracking was stopped; nothing was clicked.", self.spoken)
@@ -294,7 +332,7 @@ class AssistantTests(unittest.TestCase):
     @patch("jarvis.app.find_gaze_target")
     @patch("jarvis.app.interpret", return_value=Intent("unsupported"))
     @patch("jarvis.app.focused_target", return_value=None)
-    def test_misheard_click_requires_both_command_and_target_confirmation(self, focused, interpret, find, invoke):
+    def test_misheard_click_requires_command_confirmation(self, focused, interpret, find, invoke):
         self.suggest.return_value = Intent("gaze_click")
         page = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\example.exe")
         selected = VisualMatch("Library", (10, 10, 100, 30))
@@ -302,15 +340,11 @@ class AssistantTests(unittest.TestCase):
         self.assistant.gaze = unittest.mock.Mock()
         self.assistant.gaze.is_current.return_value = True
         self.assistant.gaze_snapshot = (page, (50, 20), 1, "")
-        for answers in (["hey jarvis", "glick", "cancel"],
-                        ["hey jarvis", "glick", "confirm", "cancel"]):
-            with self.subTest(answers=answers):
-                self.assistant.stop_event.clear()
-                speech = FakeSpeech(self.assistant.stop_event, answers)
-                self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
-                invoke.assert_not_called()
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "glick", "cancel"])
+        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
+        invoke.assert_not_called()
         self.assistant.stop_event.clear()
-        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "glick", "confirm", "confirm"])
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "glick", "confirm"])
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
         invoke.assert_called_once_with(page, selected, self.assistant.stop_event)
         self.assertIn("Did you mean click the control you are looking at? Say confirm or cancel.", self.spoken)
@@ -354,7 +388,7 @@ class AssistantTests(unittest.TestCase):
     @patch("jarvis.app.invoke_gaze_target", return_value=True)
     @patch("jarvis.app.find_gaze_target")
     @patch("jarvis.app.focused_target", return_value=None)
-    def test_gaze_choice_requires_valid_choice_and_confirmation(self, focused, find, invoke):
+    def test_gaze_choice_requires_valid_choice(self, focused, find, invoke):
         page = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\example.exe")
         first = VisualMatch("First", (10, 10, 50, 30))
         second = VisualMatch("Second", (10, 40, 50, 60))
@@ -362,10 +396,10 @@ class AssistantTests(unittest.TestCase):
         self.assistant.gaze = unittest.mock.Mock()
         self.assistant.gaze.is_current.return_value = True
         self.assistant.gaze_snapshot = (page, (50, 20), 1, "")
-        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click", "two", "confirm"])
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click", "two"])
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
         invoke.assert_called_once_with(page, second, self.assistant.stop_event)
-        self.assertIn("Activate Second? Say confirm or cancel.", self.spoken)
+        self.assertTrue(any("Choose a gaze target" in message for message in self.spoken))
         invoke.reset_mock()
         self.assistant.stop_event.clear()
         speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click", "cancel"])
@@ -376,17 +410,13 @@ class AssistantTests(unittest.TestCase):
     @patch("jarvis.app.find_visual_matches")
     @patch("jarvis.app.capture_visual")
     @patch("jarvis.app.focused_target", return_value=None)
-    def test_application_visual_click_always_requires_confirmation(self, focused, capture, find, invoke):
+    def test_application_visual_click_has_no_confirmation(self, focused, capture, find, invoke):
         page = VisualWindow(10, 20, (0, 0, 500, 500), "C:\\example.exe")
         match = VisualMatch("LIBRARY", (10, 10, 100, 30))
         capture.return_value = page
         find.return_value = [match]
         self.config["apps"] = {}
-        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click library", "cancel"])
-        self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
-        invoke.assert_not_called()
-        self.assistant.stop_event.clear()
-        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click library", "confirm"])
+        speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", "click library"])
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
         invoke.assert_called_once_with(page, match, self.assistant.stop_event)
 
@@ -469,7 +499,7 @@ class AssistantTests(unittest.TestCase):
                  PageMatch((2,), "Movie", "ButtonControl")]
         find.return_value = items
         speech = FakeSpeech(self.assistant.stop_event,
-                            ["hey jarvis", "click movie", "second", "confirm"])
+                            ["hey jarvis", "click movie", "second"])
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append,
                                    page_snapshot=(page, ""), panel_window=11)
         invoke.assert_called_once_with(page, "C:\\chrome.exe", 11, items[1], self.assistant.stop_event)
@@ -483,11 +513,10 @@ class AssistantTests(unittest.TestCase):
             speech = FakeSpeech(self.assistant.stop_event, ["hey jarvis", request])
             self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
         lines = self.assistant.history_path.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(lines), 6)
-        self.assertTrue(lines[0].endswith("Jarvis: Yes?"))
-        self.assertTrue(lines[1].endswith("You: first request"))
-        self.assertTrue(lines[2].endswith("Jarvis: That action is not supported."))
-        self.assertTrue(lines[4].endswith("You: second request"))
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(lines[0].endswith("You: first request"))
+        self.assertTrue(lines[1].endswith("Jarvis: That action is not supported."))
+        self.assertTrue(lines[2].endswith("You: second request"))
         self.assertTrue(all(line.startswith("[") and "] " in line for line in lines))
         self.assertNotIn("hey jarvis", "\n".join(lines))
 
@@ -505,7 +534,7 @@ class AssistantTests(unittest.TestCase):
                             ["hey jarvis", "go to disney plus dot com", "cancel"])
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
         open_website.assert_not_called()
-        self.assertIn("Cancelled.", self.spoken)
+        self.assertNotIn("Cancelled.", self.spoken)
 
     @patch("jarvis.app.open_website", return_value=True)
     @patch("jarvis.app.focused_target", return_value=None)
@@ -538,7 +567,7 @@ class AssistantTests(unittest.TestCase):
                             ["hey jarvis", "with to example dot com", "example dot com", "cancel"])
         self.assistant.listen_loop(self.config, speech, 1234, lambda _: None, self.spoken.append)
         open_website.assert_not_called()
-        self.assertIn("Cancelled.", self.spoken)
+        self.assertNotIn("Cancelled.", self.spoken)
 
     @patch("jarvis.app.open_website")
     @patch("jarvis.app.focused_target", return_value=None)
